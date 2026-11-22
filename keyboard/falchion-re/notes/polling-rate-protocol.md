@@ -12,7 +12,7 @@
 
 - `captures/02-polling-rate.pcap`, sha256 `a6e860be5192ce942b95441ed2e75bef1ff41c5e87c98ba56747a0148ac45d54`
 - 232530 frames over 473.772421 s
-- decoded with TShark (Wireshark) 4.7.3.
+- decoded with TShark (Wireshark) 4.7.4.
 - anchor method: traffic landmarks — no wall-clock stamps were recorded for the rate changes
 - none — no lighting capture was taken, so the lighting branch of the analysis is skipped
 

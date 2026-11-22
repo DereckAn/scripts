@@ -1,0 +1,3 @@
+# ponytail: captured evidence must stay byte-exact (hashes recorded in SHA256SUMS/logs)
+snapshots/** -text
+captures/** -text

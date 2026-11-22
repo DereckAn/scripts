@@ -64,7 +64,7 @@
     "frames": 232530,
     "second_capture": "none \u2014 no lighting capture was taken, so the lighting branch of the analysis is skipped",
     "sha256": "a6e860be5192ce942b95441ed2e75bef1ff41c5e87c98ba56747a0148ac45d54",
-    "tshark": "TShark (Wireshark) 4.7.3."
+    "tshark": "TShark (Wireshark) 4.7.4."
   },
   "checks": [
     {
