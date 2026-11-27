@@ -35,6 +35,23 @@ page), recognition automatically retries with a smaller minimum staff width.
 Small pages with insufficient recognition resolution also retry at 600 DPI.
 All attempts include every page; failed pages are never silently dropped.
 
+### homr reading engine (optional)
+
+[homr](https://github.com/liebharc/homr) is a second reading engine for **Play in Practice
+Studio** (the default under "Reading engine"; Audiveris is used when homr isn't installed). On the benchmark it places 85% of notes right
+against Audiveris's 83% (96% of pitches against 91%), and reads Bach's Prelude in C perfectly. Audiveris is
+still better on dense pieces with tuplets (Chopin's Nocturne, Clair de lune). It needs Python
+3.11 or newer, so it gets its own venv in `.tools/homr` (or set `HOMR_BIN`):
+
+```sh
+uv venv -p 3.12 .tools/homr
+uv pip install -p .tools/homr "homr[cpu]==0.7.1"
+.tools/homr/bin/homr --init   # downloads its models (~36 MB)
+```
+
+Pages are read one at a time at 300 dpi (about 8 s a page). Labeling still uses Audiveris.
+Score it with `.venv/bin/python benchmark.py --homr`.
+
 ### AI coloring setup (optional)
 
 ```sh

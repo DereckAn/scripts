@@ -37,7 +37,8 @@ from sheet_labels import (SheetError, SHEET_STAGES, NAMING, audiveris_command,
                           pdf_info, recognize, note_positions, annotate_pdf, pdf_previews, validate_style,
                           ai_model, clean_pdf, tracer_command, image_to_pdf, IMAGE_TYPES,
                           FONTS, FONT_CSS, rgb, contrast_color, recognition_copy, RECOGNITION_VERSION,
-                          music_symbols, place_symbols, tuplet_marks, broken_bars, broken_bar_list, CLEARLY_FEWER)
+                          music_symbols, place_symbols, tuplet_marks, broken_bars, broken_bar_list, CLEARLY_FEWER,
+                          homr_command, homr_read)
 
 # Recognized sheets often have odd chord/beam markup Verovio reports but engraves fine;
 # a real failure still raises in render().
@@ -717,7 +718,7 @@ class Cancelled(Exception):
 
 @app.get("/api/sheets/setup")
 def sheet_setup():
-    return {"ready": audiveris_command() is not None, "ai": ai_model() is not None,
+    return {"ready": audiveris_command() is not None, "homr": homr_command() is not None, "ai": ai_model() is not None,
             "clean": tracer_command() is not None}
 
 
@@ -918,6 +919,7 @@ def label_sheet(req: LabelRequest):
 
 class SheetRequest(BaseModel):
     source: str
+    engine: str = "audiveris"  # or "homr" (Play in Practice Studio only)
 
 
 def sheet_recognition(path, step):
@@ -1487,8 +1489,9 @@ def play_sheet(req: SheetRequest):
     if req.source not in SHEETS:
         return JSONResponse({"error": "Upload a sheet first."}, status_code=400)
     path, title = SHEETS[req.source]
-    if path.suffix != ".musicxml" and not audiveris_command():
-        return JSONResponse({"error": "Install Audiveris to read sheets (see README.md)."}, status_code=503)
+    homr = req.engine == "homr"
+    if path.suffix != ".musicxml" and not (homr_command() if homr else audiveris_command()):
+        return JSONResponse({"error": f"Install {'homr' if homr else 'Audiveris'} to read sheets (see README.md)."}, status_code=503)
 
     def work(step):
         step(0)
@@ -1502,6 +1505,16 @@ def play_sheet(req: SheetRequest):
             return play_result(xml, out, title, step, recognized=False)
         pdf_info(path)
         step(1)
+        if homr:  # its own reading, cached beside the upload; the Audiveris repairs don't change it (benchmark)
+            folder = path.parent / "recognized-homr"
+            folder.mkdir(exist_ok=True)
+            xml = folder / "score.musicxml"
+            if not xml.is_file():
+                homr_read(path, folder, lambda detail: step(1, detail))
+            score = ET.parse(xml).getroot()
+            tempo_from_words(score)
+            ET.ElementTree(score).write(out / "score.musicxml", encoding="UTF-8", xml_declaration=True)
+            return play_result(out / "score.musicxml", out, title, step)
         _, scores = sheet_recognition(path, step)
         if len(scores) != 1:  # ponytail: multi-movement books; join them if such sheets turn up
             raise SheetError("This sheet was recognized as several separate pieces. Upload one piece at a time.")

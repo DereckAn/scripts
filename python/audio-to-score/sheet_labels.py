@@ -1,6 +1,7 @@
 """Recognize note positions and overlay names on the original PDF pages."""
 import json
 import os
+from collections import Counter
 from pathlib import Path
 import shutil
 import subprocess
@@ -272,6 +273,59 @@ def audiveris_command():
     return next((p for p in candidates if p and Path(p).is_file() and os.access(p, os.X_OK)), None)
 
 
+def homr_command():
+    """homr (optical music recognition, needs Python >= 3.11, so its own venv): HOMR_BIN, PATH or .tools/homr."""
+    candidates = [os.environ.get("HOMR_BIN"), shutil.which("homr"), str(Path(__file__).parent / ".tools/homr/bin/homr")]
+    return next((p for p in candidates if p and Path(p).is_file() and os.access(p, os.X_OK)), None)
+
+
+HOMR_DPI = 300  # homr was benchmarked on 300-dpi grayscale pages
+
+
+def homr_read(pdf, folder, progress=lambda detail: None):
+    """PDF -> one MusicXML read by homr, a page at a time. A page homr can't read stops the
+    reading: failed pages are never silently dropped."""
+    folder = Path(folder)
+    pages = []
+    with pymupdf.open(pdf) as doc:
+        for i, page in enumerate(doc):
+            progress(f"homr: page {i + 1} of {len(doc)}")
+            png = folder / f"page-{i + 1:02d}.png"
+            page.get_pixmap(dpi=HOMR_DPI, colorspace=pymupdf.csGRAY, alpha=False).save(str(png))
+            done = subprocess.run([homr_command(), png.name], cwd=folder, capture_output=True, text=True, timeout=900)
+            xml = png.with_suffix(".musicxml")
+            if done.returncode or not xml.is_file():
+                (folder / "homr.log").write_text(done.stdout + done.stderr)
+                raise SheetError(f"homr could not read page {i + 1}. Try Audiveris for this sheet.")
+            pages.append(xml)
+    target = join_pages(pages, folder / "score.musicxml")
+    tree = ET.parse(target)
+    if fix_meter(tree.getroot()):
+        tree.write(target, encoding="UTF-8", xml_declaration=True)
+    return target
+
+
+def join_pages(files, target):
+    """Page scores -> one score: each page's measures appended to the same part of page 1, renumbered.
+    homr writes a time signature at the top of every page, guessed when none is printed there
+    (Für Elise page 2: 1/4 instead of 3/8), so later pages' first-bar time signatures are dropped."""
+    # ponytail: a real meter change on a page's first bar is lost too; keep it when the page prints one if that shows up
+    roots = [ET.parse(f).getroot() for f in files]
+    parts = roots[0].findall("part")
+    for root in roots[1:]:
+        for part, extra in zip(parts, root.findall("part")):
+            measures = extra.findall("measure")
+            for attributes in measures[0].findall("attributes") if measures else []:
+                for time in attributes.findall("time"):
+                    attributes.remove(time)
+            part.extend(measures)
+    for part in parts:
+        for n, measure in enumerate(part.findall("measure"), 1):
+            measure.set("number", str(n))
+    ET.ElementTree(roots[0]).write(target, encoding="UTF-8", xml_declaration=True)
+    return Path(target)
+
+
 def pdf_info(path):
     try:
         with pymupdf.open(path) as pdf:
@@ -349,18 +403,44 @@ def broken_bar_list(mxl):
                 meter = int(measure.findtext("attributes/time/beats")) * 4 / int(measure.findtext("attributes/time/beat-type"))
             if meter is None:
                 continue
-            cursor = longest = 0
-            for el in measure:
-                if el.tag in ("backup", "forward"):
-                    cursor += int(el.findtext("duration") or 0) * (-1 if el.tag == "backup" else 1)
-                elif el.tag == "note" and el.find("chord") is None and el.find("grace") is None:
-                    cursor += int(el.findtext("duration") or 0)
-                longest = max(longest, cursor)
-            length = longest / divisions
+            length = bar_length(measure, divisions)
             total += 1
-            if longest and (length > meter + 1e-6 or (length < meter - 1e-6 and 0 < index < len(measures) - 1)):
+            if length and (length > meter + 1e-6 or (length < meter - 1e-6 and 0 < index < len(measures) - 1)):
                 broken.add(index)
     return sorted(broken), total
+
+
+def bar_length(measure, divisions):
+    """How long a MusicXML measure's notes run, in quarters (the longest voice)."""
+    cursor = longest = 0
+    for el in measure:
+        if el.tag in ("backup", "forward"):
+            cursor += int(el.findtext("duration") or 0) * (-1 if el.tag == "backup" else 1)
+        elif el.tag == "note" and el.find("chord") is None and el.find("grace") is None:
+            cursor += int(el.findtext("duration") or 0)
+        longest = max(longest, cursor)
+    return longest / divisions
+
+
+def fix_meter(root):
+    """A single time signature that most bars disagree with, while they agree with each other, was
+    misread (homr reads Bach's Prelude in C as 5/4): rewrite it to the length the bars have.
+    Scores with several time signatures are left alone. Returns the new (beats, beat-type) or None."""
+    part = root.find("part")
+    times = list(part.iter("time")) if part is not None else []
+    if len(times) != 1 or times[0].find("beats") is None:
+        return None
+    beats, beat_type = int(times[0].findtext("beats")), int(times[0].findtext("beat-type"))
+    lengths, divisions = [], 1
+    for measure in part.findall("measure"):
+        divisions = int(measure.findtext("attributes/divisions") or divisions)
+        lengths.append(round(bar_length(measure, divisions) * 2) / 2)  # to the nearest eighth
+    common, count = Counter(lengths).most_common(1)[0] if lengths else (0, 0)
+    if not common or count < 0.6 * len(lengths) or abs(common - beats * 4 / beat_type) < 1e-6:
+        return None
+    new = (int(common), 4) if common == int(common) else (int(common * 2), 8)
+    times[0].find("beats").text, times[0].find("beat-type").text = map(str, new)
+    return new
 
 
 def recognize(path, folder, progress=lambda detail: None):

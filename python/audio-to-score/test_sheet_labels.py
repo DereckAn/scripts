@@ -15,7 +15,8 @@ import pymupdf
 from fastapi.testclient import TestClient
 
 import piano
-from sheet_labels import SheetError, annotate_pdf, note_positions, pdf_info, recognize
+from sheet_labels import (SheetError, annotate_pdf, broken_bar_list, fix_meter, join_pages, note_positions,
+                          pdf_info, recognize)
 
 
 def blank_pdf(path, pages=1, width=595, height=842):
@@ -750,6 +751,24 @@ class SheetLabelsTests(unittest.TestCase):
                     self.assertEqual(pdf[0].rect, pymupdf.Rect(0, 0, 300, 240))
                     self.assertIn('Original score', pdf[0].get_text())
             self.assertEqual(recognize_call.call_count, 1)
+
+    def test_homr_pages_join_and_misread_meter(self):
+        """Later pages' guessed time signatures are dropped; a meter every bar disagrees with is rewritten."""
+        def page(beats, bars):
+            whole = '<note><pitch><step>C</step><octave>4</octave></pitch><duration>4</duration></note>'
+            first = (f'<measure number="1"><attributes><divisions>1</divisions><time><beats>{beats}</beats>'
+                     f'<beat-type>4</beat-type></time></attributes>{whole}</measure>')
+            rest = ''.join(f'<measure number="{n}">{whole}</measure>' for n in range(2, bars + 1))
+            return f'<score-partwise><part id="P1">{first}{rest}</part></score-partwise>'
+        with tempfile.TemporaryDirectory() as tmp:
+            files = [Path(tmp) / 'p1.musicxml', Path(tmp) / 'p2.musicxml']
+            files[0].write_text(page(5, 3)); files[1].write_text(page(1, 2))  # 5/4 misread; page 2 guessed 1/4
+            root = ET.parse(join_pages(files, Path(tmp) / 'joined.musicxml')).getroot()
+            self.assertEqual([m.get('number') for m in root.iter('measure')], ['1', '2', '3', '4', '5'])
+            self.assertEqual(len(list(root.iter('time'))), 1)
+            self.assertEqual(fix_meter(root), (4, 4))
+            self.assertEqual(broken_bar_list(root), ([], 5))
+            self.assertIsNone(fix_meter(root))  # already right: left alone
 
 
 if __name__ == '__main__':
