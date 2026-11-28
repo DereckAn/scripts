@@ -699,8 +699,8 @@ METRONOME_NOTES = {"": 4, "": 2, "": 2, "": 1, "": 1, "": 0.5,
 TEMPO_TERMS = {"prestissimo": 200, "presto": 180, "vivace": 160, "allegro": 132, "allegretto": 112,
                "moderato": 108, "andantino": 96, "andante": 84, "adagietto": 74, "adagio": 66,
                "larghetto": 60, "lento": 56, "largo": 50, "grave": 40}
-SLOWER, FASTER = r"\b(rit|riten|ritard|rall|rallent)", r"\baccel"
-BACK = r"\ba tempo\b|\btempo (i|1|primo)\b"
+SLOWER, FASTER = r"\b(rit|riten|ritard|rall|rallent|ced|céd)", r"\baccel"  # cedere, cédez: give way
+BACK = r"\ba tempo\b|\btempo (i|1|primo)\b|\bt[°º](?!\w)"  # T°: tempo
 TEMPO_WORDS = re.compile(rf"\b({'|'.join(TEMPO_TERMS)})\b|{SLOWER}|{FASTER}|{BACK}", re.I)
 
 
@@ -724,7 +724,7 @@ def tempo_marks(pdf_path):
                     number = re.match(r"\s*(?:\uECB7\s*)*=\s*(\d{2,3})(?!\d)", glyph[1:] + rest)
                     if number:
                         found.append((page.number, round(int(number[1]) * note * (2 - 0.5 ** dots)), *at))
-                elif len(glyph) < 30 and TEMPO_WORDS.search(glyph):  # short: not a title or copyright line
+                elif len(glyph.rstrip(". -_")) < 30 and TEMPO_WORDS.search(glyph):  # "rall......": its dots run on  # short: not a title or copyright line
                     found.append((page.number, glyph, *at))
     return found
 

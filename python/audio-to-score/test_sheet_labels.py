@@ -880,6 +880,28 @@ class SheetLabelsTests(unittest.TestCase):
         self.assertEqual(piano.tempo_from_words(root), [(1, 74)], 'rit. slows from 80 in bar 2, then 60 is printed')
         self.assertEqual([t.get('tempo') for t in root.iter('sound')], ['80', '74', '60'])
 
+    def test_cedere_long_rall_and_t_degree_are_tempo_words(self):
+        """MuseScore arrangers write "cedere........" (slow down), "rall." with a long dotted tail and "T°"
+        (back to tempo): all are read from the PDF and played, and T° restores the speed."""
+        from sheet_labels import tempo_marks
+        folder = Path(tempfile.mkdtemp(dir=piano.WORK))
+        words = ['cedere' + '.' * 40, 'T°', 'rall' + '.' * 60, 'T°']
+        with pymupdf.open() as pdf:
+            page = pdf.new_page(width=600, height=300)
+            for k, w in enumerate(words):
+                page.insert_text((20, 40 + 30 * k), w, fontsize=10)
+            pdf.save(folder / 'sheet.pdf')
+        self.assertEqual([v for _, v, _, _ in tempo_marks(folder / 'sheet.pdf')], words)
+        note = '<note><pitch><step>C</step><octave>4</octave></pitch><duration>4</duration></note>'
+        marks = {1: '<sound tempo="100"/>', 2: f'<words>{words[0]}</words>', 4: '<words>T°</words>',
+                 5: f'<words>{words[2]}</words>', 7: '<words>T°</words>'}
+        direction = lambda m: f'<direction><direction-type>{m}</direction-type></direction>' if 'words' in m else f'<direction>{m}</direction>'
+        root = ET.fromstring('<score-partwise><part id="P1">' + ''.join(
+            f'<measure number="{n}">' + ('<attributes><divisions>1</divisions></attributes>' if n == 1 else '')
+            + (direction(marks[n]) if n in marks else '') + note + '</measure>' for n in range(1, 9)) + '</part></score-partwise>')
+        self.assertEqual(piano.tempo_from_words(root), [(1, 92), (2, 85), (3, 100), (4, 92), (5, 85), (6, 100)],
+                         'cedere and rall. slow down from 100, T° brings it back each time')
+
     def test_zero_divisions_bar_is_retimed(self):
         """Audiveris's <divisions>0</divisions> (Una Mattina's last bar) used to crash the bar check."""
         root = ET.fromstring(
