@@ -841,6 +841,25 @@ class SheetLabelsTests(unittest.TestCase):
         piano.set_opening_tempo(root, 80)
         self.assertEqual([t.get('tempo') for t in root.iter('sound')], ['66'])
 
+    def test_rejected_uploads_and_old_results_are_deleted(self):
+        """An invalid WAV or PDF upload is refused and leaves nothing behind; folders older than
+        KEEP_DAYS are swept, newer ones stay."""
+        import os
+        import time
+        from fastapi.testclient import TestClient
+        client = TestClient(piano.app)
+        before = set(piano.WORK.iterdir())
+        for url, name in (('/api/source', 'broken.wav'), ('/api/sheets/source', 'broken.pdf')):
+            response = client.post(url, files={'file': (name, b'not really a file', 'application/octet-stream')})
+            self.assertEqual(response.status_code, 400, name)
+        self.assertEqual(set(piano.WORK.iterdir()) - before, set(), 'Nothing left from the refused uploads')
+        old, new = (Path(tempfile.mkdtemp(prefix='sweep-test-', dir=piano.WORK)) for _ in range(2))
+        stale = time.time() - (piano.KEEP_DAYS + 1) * 86400
+        os.utime(old, (stale, stale))
+        piano.sweep_work()
+        self.assertFalse(old.exists(), 'Older than KEEP_DAYS: deleted')
+        self.assertTrue(new.exists(), 'Recent: kept')
+
     def test_zero_divisions_bar_is_retimed(self):
         """Audiveris's <divisions>0</divisions> (Una Mattina's last bar) used to crash the bar check."""
         root = ET.fromstring(
