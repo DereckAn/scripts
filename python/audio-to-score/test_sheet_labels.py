@@ -934,6 +934,63 @@ class SheetLabelsTests(unittest.TestCase):
         root = score({2: 'lento'})  # Audiveris's reading of "più lento"
         piano.set_tempos(root, [(1, 'più lento'), (2, 'T°')])
         self.assertEqual(piano.tempo_from_words(root), [(1, 128), (2, 128)], 'T° keeps the new più lento tempo')
+    def test_rejected_uploads_and_old_results_are_deleted(self):
+        """An invalid WAV or PDF upload is refused and leaves nothing behind; folders older than
+        KEEP_DAYS are swept, newer ones stay."""
+        import os
+        import time
+        from fastapi.testclient import TestClient
+        client = TestClient(piano.app)
+        before = set(piano.WORK.iterdir())
+        for url, name in (('/api/source', 'broken.wav'), ('/api/sheets/source', 'broken.pdf')):
+            response = client.post(url, files={'file': (name, b'not really a file', 'application/octet-stream')})
+            self.assertEqual(response.status_code, 400, name)
+        self.assertEqual(set(piano.WORK.iterdir()) - before, set(), 'Nothing left from the refused uploads')
+        old, new = (Path(tempfile.mkdtemp(prefix='sweep-test-', dir=piano.WORK)) for _ in range(2))
+        stale = time.time() - (piano.KEEP_DAYS + 1) * 86400
+        os.utime(old, (stale, stale))
+        piano.sweep_work()
+        self.assertFalse(old.exists(), 'Older than KEEP_DAYS: deleted')
+        self.assertTrue(new.exists(), 'Recent: kept')
+    def test_library_bpm_keeps_a_later_tempo_change(self):
+        """song.json "bpm" replaces a tempo at the start of the piece, but a first tempo mark at the start
+        of bar 2 (offset 0 within its bar) stays."""
+        import mido
+        folder = Path(tempfile.mkdtemp(dir=piano.WORK))
+        for first, expected in ((0, [(0, '110')]), (1, [(0, '110'), (1, '90')])):
+            mid = mido.MidiFile(ticks_per_beat=480)
+            track = mido.MidiTrack()
+            mid.tracks.append(track)
+            for bar in range(3):
+                if bar == first:
+                    track.append(mido.MetaMessage('set_tempo', tempo=mido.bpm2tempo(90), time=0))
+                track.append(mido.Message('note_on', note=60, velocity=80, time=0))
+                track.append(mido.Message('note_off', note=60, time=1920))
+            mid.save(folder / 'song.mid')
+            piano.midi_musicxml(folder / 'song.mid', folder / 'song.musicxml', 'Song', {'bpm': 110})
+            measures = ET.parse(folder / 'song.musicxml').getroot().find('part').findall('measure')
+            self.assertEqual([(i, s.get('tempo')) for i, m in enumerate(measures) for s in m.iter('sound') if s.get('tempo')],
+                             expected)
+    def test_both_hands_audio_lasts_to_the_end(self):
+        """The right hand stops after bar 1, the left plays three bars: both hands' Studio audio is
+        one length, so the right hand (Studio's clock) doesn't cut the left hand off."""
+        folder = Path(tempfile.mkdtemp(dir=piano.WORK))
+        note = lambda step, octave, staff: (f'<note><pitch><step>{step}</step><octave>{octave}</octave></pitch>'
+                                            f'<duration>4</duration><type>whole</type><staff>{staff}</staff></note>')
+        rest = '<note><rest/><duration>4</duration><staff>1</staff></note>'
+        bars = ''.join(
+            f'<measure number="{n}">' + ('<attributes><divisions>1</divisions><time><beats>4</beats><beat-type>4</beat-type>'
+                                         '</time><staves>2</staves><clef number="1"><sign>G</sign><line>2</line></clef>'
+                                         '<clef number="2"><sign>F</sign><line>4</line></clef></attributes>' if n == 1 else '')
+            + (note('E', 5, 1) if n == 1 else rest) + '<backup><duration>4</duration></backup>' + note('C', 3, 2) + '</measure>'
+            for n in (1, 2, 3))
+        xml = folder / 'score.musicxml'
+        xml.write_text('<score-partwise version="3.1"><part-list><score-part id="P1"><part-name>P</part-name></score-part>'
+                       f'</part-list><part id="P1">{bars}</part></score-partwise>')
+        studio = piano.engrave_and_voice(xml, folder, lambda *a, **k: None, 0)['studio']
+        seconds = {hand: piano.probe(piano.WORK / studio[hand].removeprefix('/files/'))['duration'] for hand in ('rh', 'lh')}
+        self.assertGreater(seconds['lh'], 5, f'The left hand plays all three bars: {seconds}')
+        self.assertAlmostEqual(seconds['rh'], seconds['lh'], delta=0.1, msg=f'One length for both hands: {seconds}')
 
     def test_zero_divisions_bar_is_retimed(self):
         """Audiveris's <divisions>0</divisions> (Una Mattina's last bar) used to crash the bar check."""
