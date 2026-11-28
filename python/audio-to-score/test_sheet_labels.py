@@ -508,7 +508,7 @@ class SheetLabelsTests(unittest.TestCase):
 
     def test_printed_pedal_marks_become_sustain_pedal(self):
         """A MuseScore-style "Ped." line with an end hook, then "sim.": bars from the PDF's own lines
-        (no .omr, as for homr) -> pedal spans -> CC64 at the notes. No marks: no pedal."""
+        (no .omr, as for homr) -> pedal spans -> <pedal> marks drawn and played at the notes. No marks: no pedal."""
         from fontTools.ttLib import TTFont
         from sheet_labels import pdf_grid, pedal_marks, pedal_spans
         import mido
@@ -547,8 +547,13 @@ class SheetLabelsTests(unittest.TestCase):
         (folder / 'score.musicxml').write_text(
             '<score-partwise version="3.1"><part-list><score-part id="P1"><part-name>P</part-name></score-part>'
             '</part-list><part id="P1">' + ''.join(measure(n) for n in (1, 2, 3)) + '</part></score-partwise>')
-        for pedals, expected in [(spans, [(0, 127), (3, 0), (4, 127), (8, 0), (8, 127), (12, 0)]), ((), [])]:
-            piano.render(folder / 'score.musicxml', folder / 'score.pdf', folder / 'score.mid', pedals=pedals)
+        bare = (folder / 'score.musicxml').read_text()
+        for pedals, expected, drawn in [(spans, [(0, 127), (3, 0), (4, 127), (8, 0), (8, 127), (12, 0)], 5), ((), [], 0)]:
+            root = ET.fromstring(bare)
+            piano.mark_pedals(root, pedals)
+            ET.ElementTree(root).write(folder / 'score.musicxml')
+            pages, _, _ = piano.render(folder / 'score.musicxml', folder / 'score.pdf', folder / 'score.mid')
+            self.assertEqual(sum(p.count('class="pedal') for p in pages), drawn, 'Start, stop, start, change, stop are drawn')
             midi, pedal = mido.MidiFile(str(folder / 'score.mid')), []
             for track in midi.tracks:
                 tick = 0
