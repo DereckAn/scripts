@@ -843,7 +843,7 @@ class SheetLabelsTests(unittest.TestCase):
 
     def test_later_tempo_marks_are_played_at_their_bars(self):
         """"♩ = 80" over bar 1, "rit." over bar 2 and "♩ = 60" over bar 3 of a one-line PDF -> the bars'
-        tempos: 80, slowing (rit.), then 60. Words count only for readers that don't read text."""
+        tempos: 80, slowing (rit.), then 60."""
         from fontTools.ttLib import TTFont
         from sheet_labels import pdf_grid, tempo_marks, tempo_bars
         folder = Path(tempfile.mkdtemp(dir=piano.WORK))
@@ -870,13 +870,12 @@ class SheetLabelsTests(unittest.TestCase):
             pdf.save(folder / 'sheet.pdf')
         path = folder / 'sheet.pdf'
         self.assertEqual(tempo_bars(tempo_marks(path), pdf_grid(path)), [(0, 80), (1, 'rit.'), (2, 60)])
-        self.assertEqual(piano.sheet_tempos(path, pdf_grid(path), words=False), [(0, 80), (2, 60)])
-        self.assertEqual(piano.sheet_tempos(path, [], words=True), [(0, 80)], 'No grid: the opening mark still counts')
+        self.assertEqual(piano.sheet_tempos(path, []), [(0, 80)], 'No grid: the opening mark still counts')
         note = '<note><pitch><step>C</step><octave>4</octave></pitch><duration>4</duration></note>'
         root = ET.fromstring('<score-partwise><part id="P1">' + ''.join(
             f'<measure number="{n}">' + ('<attributes><divisions>1</divisions></attributes>' if n == 1 else '') + note + '</measure>'
             for n in range(1, 5)) + '</part></score-partwise>')
-        piano.set_tempos(root, piano.sheet_tempos(path, pdf_grid(path), words=True))
+        piano.set_tempos(root, piano.sheet_tempos(path, pdf_grid(path)))
         self.assertEqual(piano.tempo_from_words(root), [(1, 74)], 'rit. slows from 80 in bar 2, then 60 is printed')
         self.assertEqual([t.get('tempo') for t in root.iter('sound')], ['80', '74', '60'])
 
@@ -919,6 +918,22 @@ class SheetLabelsTests(unittest.TestCase):
             + (direction(marks[n]) if n in marks else '') + note + '</measure>' for n in range(1, 9)) + '</part></score-partwise>')
         self.assertEqual(piano.tempo_from_words(root), [(1, 92), (2, 85), (3, 100), (4, 92), (5, 85), (6, 100)],
                          'cedere and rall. slow down from 100, T° brings it back each time')
+
+    def test_piu_lento_slows_a_step_and_pdf_words_replace_ocr(self):
+        """"più lento" is a step slower than the current tempo, not Lento (56); "meno" turns it around.
+        Words read from the PDF replace the reader's OCR guesses, which lost "T°" and read "lento"."""
+        note = '<note><pitch><step>C</step><octave>4</octave></pitch><duration>3</duration></note>'
+        def score(words):
+            return ET.fromstring('<score-partwise><part id="P1">' + ''.join(
+                f'<measure number="{n}">' + ('<attributes><divisions>1</divisions></attributes>'
+                                             '<direction><sound tempo="150"/></direction>' if n == 1 else '')
+                + (f'<direction><direction-type><words>{words[n]}</words></direction-type></direction>' if n in words else '')
+                + note + '</measure>' for n in range(1, 5)) + '</part></score-partwise>')
+        self.assertEqual(piano.tempo_from_words(score({2: 'più lento', 3: 'meno lento'})), [(1, 128), (2, 147)])
+        self.assertEqual(piano.tempo_from_words(score({2: 'poco più allegro'})), [(1, 172)], 'Faster, from 150')
+        root = score({2: 'lento'})  # Audiveris's reading of "più lento"
+        piano.set_tempos(root, [(1, 'più lento'), (2, 'T°')])
+        self.assertEqual(piano.tempo_from_words(root), [(1, 128), (2, 128)], 'T° keeps the new più lento tempo')
 
     def test_zero_divisions_bar_is_retimed(self):
         """Audiveris's <divisions>0</divisions> (Una Mattina's last bar) used to crash the bar check."""
