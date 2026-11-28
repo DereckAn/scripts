@@ -834,12 +834,51 @@ class SheetLabelsTests(unittest.TestCase):
                                  f'</attributes>{sound}<note><pitch><step>C</step><octave>4</octave></pitch>'
                                  '<duration>4</duration></note></measure></part></score-partwise>')
         root = score()
-        piano.set_opening_tempo(root, 80)
+        piano.set_tempos(root, [(0, 80)])
         self.assertEqual([t.get('tempo') for t in root.iter('sound')], ['80'])
         self.assertEqual(piano.tempo_from_words(root), [])  # a number in the file: no word-based steps
         root = score('<direction><direction-type><words/></direction-type><sound tempo="66"/></direction>')
-        piano.set_opening_tempo(root, 80)
+        piano.set_tempos(root, [(0, 80)])
         self.assertEqual([t.get('tempo') for t in root.iter('sound')], ['66'])
+
+    def test_later_tempo_marks_are_played_at_their_bars(self):
+        """"♩ = 80" over bar 1, "rit." over bar 2 and "♩ = 60" over bar 3 of a one-line PDF -> the bars'
+        tempos: 80, slowing (rit.), then 60. Words count only for readers that don't read text."""
+        from fontTools.ttLib import TTFont
+        from sheet_labels import pdf_grid, tempo_marks, tempo_bars
+        folder = Path(tempfile.mkdtemp(dir=piano.WORK))
+        font = TTFont('web/fonts/league-spartan-bold.ttf')
+        for table in font['cmap'].tables:
+            if table.isUnicode():
+                table.cmap[0xECA5] = 'Q'  # SMuFL quarter note for metronome marks
+        font.save(folder / 'music.ttf')
+        with pymupdf.open() as pdf:
+            page = pdf.new_page(width=400, height=300)
+            for top in (60, 140):
+                for k in range(5):
+                    page.draw_line((20, top + 10 * k), (380, top + 10 * k))
+            for x in (20, 140, 260, 380):  # LilyPond-style bar lines: thin filled boxes, one piece per staff and gap
+                for top, bottom in ((60, 100), (100, 140), (140, 180)):
+                    page.draw_rect(pymupdf.Rect(x - 0.4, top, x + 0.4, bottom), color=None, fill=(0, 0, 0))
+            for x in (40, 90, 160, 200, 280, 320):
+                page.draw_line((x, 100), (x, 130))
+            for x, bpm in ((30, 80), (270, 60)):
+                page.insert_text((x, 45), '\uECA5', fontfile=str(folder / 'music.ttf'), fontname='M', fontsize=12)
+                page.insert_text((x + 12, 45), f' = {bpm}', fontsize=10)
+            page.insert_text((150, 45), 'rit.', fontsize=10)
+            page.insert_text((150, 290), 'Mutopia Project, ritornello edition', fontsize=8)  # long: not a mark
+            pdf.save(folder / 'sheet.pdf')
+        path = folder / 'sheet.pdf'
+        self.assertEqual(tempo_bars(tempo_marks(path), pdf_grid(path)), [(0, 80), (1, 'rit.'), (2, 60)])
+        self.assertEqual(piano.sheet_tempos(path, pdf_grid(path), words=False), [(0, 80), (2, 60)])
+        self.assertEqual(piano.sheet_tempos(path, [], words=True), [(0, 80)], 'No grid: the opening mark still counts')
+        note = '<note><pitch><step>C</step><octave>4</octave></pitch><duration>4</duration></note>'
+        root = ET.fromstring('<score-partwise><part id="P1">' + ''.join(
+            f'<measure number="{n}">' + ('<attributes><divisions>1</divisions></attributes>' if n == 1 else '') + note + '</measure>'
+            for n in range(1, 5)) + '</part></score-partwise>')
+        piano.set_tempos(root, piano.sheet_tempos(path, pdf_grid(path), words=True))
+        self.assertEqual(piano.tempo_from_words(root), [(1, 74)], 'rit. slows from 80 in bar 2, then 60 is printed')
+        self.assertEqual([t.get('tempo') for t in root.iter('sound')], ['80', '74', '60'])
 
     def test_zero_divisions_bar_is_retimed(self):
         """Audiveris's <divisions>0</divisions> (Una Mattina's last bar) used to crash the bar check."""

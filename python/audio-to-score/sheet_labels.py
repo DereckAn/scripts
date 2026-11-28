@@ -695,26 +695,61 @@ METRONOME_NOTES = {"": 4, "": 2, "": 2, "": 1, "": 1, "": 0.5,
                    "": 0.25, "": 0.25}
 
 
-def metronome_mark(pdf_path):
-    """The opening metronome mark ("♩ = 80") as quarter notes per minute, read from the PDF's text
-    layer: notation software draws the note as a SMuFL glyph and "= 80" as text right after it.
-    None for scans or when there is no mark. Only the first mark on page 1 (the opening tempo)."""
-    # ponytail: later tempo changes ("♩ = 60" mid-piece) are ignored; place them with place_symbols if needed
+# Tempo words -> playback speed (♩ per minute; common metronome values, adjust to taste).
+TEMPO_TERMS = {"prestissimo": 200, "presto": 180, "vivace": 160, "allegro": 132, "allegretto": 112,
+               "moderato": 108, "andantino": 96, "andante": 84, "adagietto": 74, "adagio": 66,
+               "larghetto": 60, "lento": 56, "largo": 50, "grave": 40}
+SLOWER, FASTER = r"\b(rit|riten|ritard|rall|rallent)", r"\baccel"
+BACK = r"\ba tempo\b|\btempo (i|1|primo)\b"
+TEMPO_WORDS = re.compile(rf"\b({'|'.join(TEMPO_TERMS)})\b|{SLOWER}|{FASTER}|{BACK}", re.I)
+
+
+def tempo_marks(pdf_path):
+    """Metronome marks ("♩ = 80" -> 80 quarter notes per minute) and tempo words ("rit.", "Allegro")
+    from the PDF's text layer: [(page, bpm or words, x, y)], positions as page fractions. Notation
+    software draws the note as a SMuFL glyph and "= 80" as text right after it. Empty for scans."""
+    found = []
     with pymupdf.open(pdf_path) as pdf:
-        if not len(pdf):
-            return None
-        spans = [s for b in pdf[0].get_text("dict")["blocks"] for l in b.get("lines", []) for s in l["spans"]]
-    for k, span in enumerate(spans):
-        glyph = span["text"].strip()
-        note = METRONOME_NOTES.get(glyph[:1])
-        if note is None:
+        for page in pdf:
+            W, H = page.rect.width, page.rect.height
+            spans = [s for b in page.get_text("dict")["blocks"] for l in b.get("lines", []) for s in l["spans"]]
+            for k, span in enumerate(spans):
+                glyph = span["text"].strip()
+                x0, y0, _, y1 = span["bbox"]
+                at = (x0 / W, (y0 + y1) / 2 / H)
+                note = METRONOME_NOTES.get(glyph[:1])
+                if note is not None:
+                    rest = "".join(s["text"] for s in spans[k + 1:k + 3] if abs(s["bbox"][1] - y0) < 15)
+                    dots = (glyph[1:] + rest).count("\uECB7")
+                    number = re.match(r"\s*(?:\uECB7\s*)*=\s*(\d{2,3})(?!\d)", glyph[1:] + rest)
+                    if number:
+                        found.append((page.number, round(int(number[1]) * note * (2 - 0.5 ** dots)), *at))
+                elif len(glyph) < 30 and TEMPO_WORDS.search(glyph):  # short: not a title or copyright line
+                    found.append((page.number, glyph, *at))
+    return found
+
+
+def metronome_mark(pdf_path):
+    """The opening metronome mark (the first one on page 1) in quarter notes per minute, or None."""
+    return next((v for page, v, *_ in tempo_marks(pdf_path) if page == 0 and not isinstance(v, str)), None)
+
+
+def tempo_bars(marks, systems):
+    """Tempo marks (tempo_marks) on a bar grid (omr_grid or pdf_grid) -> [(bar index, bpm or words)].
+    A mark belongs to the system it sits in or just above, then to the bar under its start."""
+    bases, total, placed = [], 0, []
+    for system in systems:
+        bases.append(total)
+        total += len(system[3])
+    for page, value, x, y in marks:
+        here = [i for i, s in enumerate(systems) if s[0] == page and s[3] and s[1] == s[1]]  # s[1] == s[1]: not NaN
+        if not here:
             continue
-        rest = "".join(s["text"] for s in spans[k + 1:k + 3] if abs(s["bbox"][1] - span["bbox"][1]) < 15)
-        dots = (glyph[1:] + rest).count("")
-        number = re.match(r"\s*(?:\s*)*=\s*(\d{2,3})\b", glyph[1:] + rest)
-        if number:
-            return round(int(number[1]) * note * (2 - 0.5 ** dots))
-    return None
+        # above a system: its own; below one: the next system is still preferred unless it's twice as far
+        i = min(here, key=lambda i: systems[i][1] - y if y < systems[i][1] else max(y - systems[i][2], 0) * 2)
+        bars = systems[i][3]
+        placed.append((bases[i] + next((k for k, (_, right) in enumerate(bars) if x < right), len(bars) - 1), value))
+    return sorted(placed, key=lambda m: m[0])
 
 
 def place_symbols(symbols, book):
@@ -837,21 +872,31 @@ def omr_grid(book):
 def pdf_grid(pdf_path):
     """The same bars from the staff and bar lines a notation program drew, for readings with no
     .omr (homr). Bar lines run from a staff's top line to a staff's bottom line; a system's lines
-    share one span. A bar's first note is its first stem. ponytail: line-drawn bar lines only;
-    filled-rectangle ones give no grid."""
+    share one span. A bar's first note is its first stem. Thin filled boxes count as lines (LilyPond
+    draws bar lines and stems that way, a bar line in pieces per staff), joined where they meet."""
     systems = []
     with pymupdf.open(pdf_path) as pdf:
         for page in pdf:
             W, H = page.rect.width, page.rect.height
             flat, upright = {}, []
             for d in page.get_drawings():
-                for kind, a, b, *_ in d["items"]:
+                for kind, a, *rest in d["items"]:  # quads carry no second point
+                    if kind == "re" and a.width < 1.5 and a.height > 5:
+                        upright.append(((a.x0 + a.x1) / 2, a.y0, a.y1))
                     if kind != "l":
                         continue
+                    b = rest[0]
                     if abs(a.y - b.y) < 0.5 and abs(a.x - b.x) > 20:
                         flat.setdefault((round(min(a.x, b.x)), round(max(a.x, b.x))), []).append(a.y)
                     elif abs(a.x - b.x) < 0.5:
                         upright.append((a.x, min(a.y, b.y), max(a.y, b.y)))
+            joined = []  # a bar line drawn in pieces, end to end; the pieces stay too (a stem may touch a bar line)
+            for x, top, bottom in sorted(upright, key=lambda u: (round(u[0], 1), u[1])):
+                if joined and abs(joined[-1][0] - x) < 0.3 and top <= joined[-1][2] + 1:
+                    joined[-1] = (joined[-1][0], joined[-1][1], max(bottom, joined[-1][2]))
+                else:
+                    joined.append((x, top, bottom))
+            upright += [j for j in joined if j not in upright]
             staves = []  # five evenly spaced lines of one length
             for (left, right), ys in flat.items():
                 ys, i = sorted(ys), 0

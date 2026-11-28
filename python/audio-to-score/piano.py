@@ -39,7 +39,8 @@ from sheet_labels import (SheetError, SHEET_STAGES, NAMING, audiveris_command,
                           ai_model, clean_pdf, tracer_command, image_to_pdf, IMAGE_TYPES,
                           FONTS, FONT_CSS, rgb, contrast_color, recognition_copy, RECOGNITION_VERSION,
                           music_symbols, place_symbols, tuplet_marks, broken_bars, broken_bar_list, CLEARLY_FEWER,
-                          homr_command, homr_read, fix_zero_divisions, metronome_mark, pedal_marks, pedal_spans, omr_grid, pdf_grid)
+                          homr_command, homr_read, fix_zero_divisions, metronome_mark, pedal_marks, pedal_spans, omr_grid, pdf_grid,
+                          tempo_marks, tempo_bars, TEMPO_TERMS, SLOWER, FASTER, BACK)
 
 # Recognized sheets often have odd chord/beam markup Verovio reports but engraves fine;
 # a real failure still raises in render().
@@ -961,7 +962,7 @@ def pick_reading(pdf, scores, folder):
     return readings[1] if broken[1] <= broken[0] - CLEARLY_FEWER else readings[0]
 
 
-def sheet_musicxml(mxl, xml, placed=(), opening_tempo=None):
+def sheet_musicxml(mxl, xml, placed=(), tempos=()):
     """Unpack Audiveris's compressed .mxl, repair what Verovio can't read and add tempo steps.
     (Rewriting it through music21 fails on recognized scores whose voices don't line up.)"""
     with zipfile.ZipFile(mxl) as archive:
@@ -973,31 +974,42 @@ def sheet_musicxml(mxl, xml, placed=(), opening_tempo=None):
     apply_tuplets(score, placed)
     unmarked_triplets(score)  # before re-timing: the voices it fixes become trusted anchors
     retime_voices(score)  # after tuplets: their voices now fill the bar and can be trusted
-    set_opening_tempo(score, opening_tempo)
+    set_tempos(score, tempos)
     tempo_from_words(score)
     ET.ElementTree(score).write(xml, encoding="UTF-8", xml_declaration=True)
     return xml
 
 
-def set_opening_tempo(root, bpm):
-    """A metronome mark read from the PDF ("♩ = 80") as an invisible <sound tempo> in bar 1, unless
-    the file already has one there; tempo_from_words then starts from it instead of 120."""
-    first = root.find("part/measure")
-    if not bpm or first is None or any(t.get("tempo") for t in first.iter("sound")):
-        return
-    direction = ET.Element("direction")
-    ET.SubElement(ET.SubElement(direction, "direction-type"), "words").text = ""
-    ET.SubElement(direction, "sound", tempo=str(bpm))
-    attributes = first.findall("attributes")
-    first.insert(list(first).index(attributes[-1]) + 1 if attributes else 0, direction)
+def set_tempos(root, marks):
+    """Tempo marks read from the PDF [(bar, ♩ per minute or tempo words)] into the first part:
+    numbers as an invisible <sound tempo> (unless that bar already has one), words as text that
+    tempo_from_words then plays."""
+    part = root.find("part")
+    measures = part.findall("measure") if part is not None else []
+    for bar, value in marks:
+        if bar >= len(measures):
+            continue
+        measure, number = measures[bar], not isinstance(value, str)
+        if number and any(t.get("tempo") for t in measure.iter("sound")):
+            continue
+        direction = ET.Element("direction", placement="above")
+        ET.SubElement(ET.SubElement(direction, "direction-type"), "words").text = "" if number else value
+        if number:
+            ET.SubElement(direction, "sound", tempo=str(value))
+        attributes = measure.findall("attributes")
+        measure.insert(list(measure).index(attributes[-1]) + 1 if attributes else 0, direction)
 
 
-# Tempo words -> playback speed (♩ per minute; common metronome values, adjust to taste).
-TEMPO_TERMS = {"prestissimo": 200, "presto": 180, "vivace": 160, "allegro": 132, "allegretto": 112,
-               "moderato": 108, "andantino": 96, "andante": 84, "adagietto": 74, "adagio": 66,
-               "larghetto": 60, "lento": 56, "largo": 50, "grave": 40}
-SLOWER, FASTER = r"\b(rit|riten|ritard|rall|rallent)", r"\baccel"
-BACK = r"\ba tempo\b|\btempo (i|1|primo)\b"
+def sheet_tempos(path, grid, words):
+    """The sheet's tempo marks on bars for set_tempos; words only for readers that don't read text (homr).
+    Without a grid the opening metronome mark still sets the starting speed."""
+    placed = [(b, v) for b, v in tempo_bars(tempo_marks(path), grid) if words or not isinstance(v, str)]
+    opening = metronome_mark(path)
+    if opening and not any(not isinstance(v, str) for _, v in placed):
+        placed.insert(0, (0, opening))
+    return placed
+
+
 RAMP = (0.92, 0.85, 0.78)  # rit./accel.: tempo factor over the next bars, until a new tempo word
 
 
@@ -1590,19 +1602,20 @@ def play_sheet(req: SheetRequest):
             xml = folder / "score.musicxml"
             if not xml.is_file():
                 homr_read(path, folder, lambda detail: step(1, detail))
-            score = ET.parse(xml).getroot()
-            set_opening_tempo(score, metronome_mark(path))
+            score, grid = ET.parse(xml).getroot(), pdf_grid(path)  # no .omr: the PDF's own bars
+            set_tempos(score, sheet_tempos(path, grid, words=True))  # homr reads no text
             tempo_from_words(score)
             ET.ElementTree(score).write(out / "score.musicxml", encoding="UTF-8", xml_declaration=True)
-            return play_result(out / "score.musicxml", out, title, step,
-                               pedals=pedal_spans(pedal_marks(path), pdf_grid(path)))  # no .omr: the PDF's own bars
+            return play_result(out / "score.musicxml", out, title, step, pedals=pedal_spans(pedal_marks(path), grid))
         _, scores = sheet_recognition(path, step)
         if len(scores) != 1:  # ponytail: multi-movement books; join them if such sheets turn up
             raise SheetError("This sheet was recognized as several separate pieces. Upload one piece at a time.")
         books = sorted(scores[0].parent.glob("*.omr"))
         placed = place_symbols(music_symbols(path) + tuplet_marks(path), books[0]) if books else []
-        pedals = pedal_spans(pedal_marks(path), omr_grid(books[0]) if books else pdf_grid(path))
-        return play_result(sheet_musicxml(scores[0], out / "score.musicxml", placed, metronome_mark(path)), out, title, step, pedals=pedals)
+        grid = omr_grid(books[0]) if books else pdf_grid(path)
+        tempos = sheet_tempos(path, grid, words=False)  # Audiveris reads the tempo words itself
+        return play_result(sheet_musicxml(scores[0], out / "score.musicxml", placed, tempos), out, title, step,
+                           pedals=pedal_spans(pedal_marks(path), grid))
 
     return start_job(work, ["Reading the sheet", "Recognizing the music", "Engraving the score", "Making the audio"],
                      [0.03, 0.75, 0.07, 0.15], "Could not prepare this sheet for practice. Try a clearer PDF.")
