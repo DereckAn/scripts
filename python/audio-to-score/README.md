@@ -112,6 +112,15 @@ What playback picks up from the sheet:
   exported from notation software (MuseScore, Finale, Dorico draw the note as a SMuFL glyph with
   "= 80" as text). Scans and LilyPond PDFs have no such text, so those start at ♩ = 120;
   later metronome changes are not read yet.
+- **Sustain pedal** (both reading engines): read from the same text layer. SMuFL "Ped." and
+  "*" glyphs, the bracket line a "Ped." starts (each notch is a pedal change, the end hook
+  lifts it), and "sim." under the music (a change at every bar line until the next "Ped.").
+  Marks go on bars from Audiveris's measure grid, or for homr from the PDF's own staff and
+  bar lines. Within a bar they snap to the notes in order: down at the note, up on the
+  note after the hook. The pedal is written into the MIDI only (CC64, both hands), so the
+  engraved score doesn't show it. Limits: scans and shape-only PDFs give no pedal; a line
+  that reaches the end of a system counts as continuing, so the pedal stays down until the
+  next mark; older Finale (Maestro) pedal glyphs and filled-rectangle bar lines aren't read.
 
 Text reading needs Tesseract's English data in Audiveris's folder (one time, 23 MB):
 

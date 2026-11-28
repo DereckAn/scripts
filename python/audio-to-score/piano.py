@@ -3,6 +3,7 @@ import base64
 import copy
 import html
 import json
+import math
 import re
 from fractions import Fraction
 import subprocess
@@ -38,7 +39,7 @@ from sheet_labels import (SheetError, SHEET_STAGES, NAMING, audiveris_command,
                           ai_model, clean_pdf, tracer_command, image_to_pdf, IMAGE_TYPES,
                           FONTS, FONT_CSS, rgb, contrast_color, recognition_copy, RECOGNITION_VERSION,
                           music_symbols, place_symbols, tuplet_marks, broken_bars, broken_bar_list, CLEARLY_FEWER,
-                          homr_command, homr_read, fix_zero_divisions, metronome_mark)
+                          homr_command, homr_read, fix_zero_divisions, metronome_mark, pedal_marks, pedal_spans, omr_grid, pdf_grid)
 
 # Recognized sheets often have odd chord/beam markup Verovio reports but engraves fine;
 # a real failure still raises in render().
@@ -324,15 +325,16 @@ TRILL_SPEED = 8  # notes per second
 FERMATA_MAX_EXTRA_MS = 2000  # a fermata roughly doubles its note, up to this much extra
 
 
-def perform_symbols(tk, midi_path, xml_path):
+def perform_symbols(tk, midi_path, xml_path, pedals=(), bars=()):
     """Play what Verovio's MIDI leaves flat: trills (fast alternation with the next note up in
-    the key) and fermatas (the note held about twice as long). Holds slow the MIDI tempo during
+    the key), fermatas (the note held about twice as long) and the sheet's pedal marks
+    (sheet_labels.pedal_spans, placed on `bars`, the bar start ms). Holds slow the MIDI tempo during
     the note, so note positions stay put; returns the matching time warp (ms -> ms) for the
     score's note and bar times."""
     mei = tk.getMEI()
     trills = re.findall(r'<trill\b[^>]*startid="#([^"]+)"', mei)
     fermatas = re.findall(r'<fermata\b[^>]*startid="#([^"]+)"', mei)
-    if not trills and not fermatas:
+    if not trills and not fermatas and not (pedals and bars):
         return lambda t: t
     midi = mido.MidiFile(str(midi_path))
     tracks = []
@@ -398,6 +400,25 @@ def perform_symbols(tk, midi_path, xml_path):
                 pitch, a, b = (v["pitch"], upper)[k % 2], round(on[0] + k * step), round(on[0] + (k + 1) * step)
                 events += [[a, 1, on[2].copy(note=pitch, time=0)], [b, 0, mido.Message("note_off", channel=on[2].channel, note=pitch, velocity=0)]]
             break
+    if pedals and bars:  # the printed marks win over any pedal Verovio read from the MusicXML
+        tracks = [[e for e in events if not (e[2].type == "control_change" and e[2].control == 64)] for events in tracks]
+        edges = [tick_at(ms) for ms in bars] + [max(e[0] for events in tracks for e in events)]
+        starts = sorted({e[0] for events in tracks for e in events if e[2].type == "note_on" and e[2].velocity})
+
+        def pedal_tick(position, up):  # by note order within the bar: down at or before, up at the next note
+            b = min(int(position), len(bars))
+            if b == len(bars):
+                return edges[-1]
+            here = [t for t in starts if edges[b] <= t < edges[b + 1]] or [edges[b]]
+            k = (position - b) * len(here)
+            k = math.ceil(k - 1e-9) if up else math.floor(k + 1e-9)
+            return here[k] if k < len(here) else edges[b + 1]
+
+        for events in tracks:
+            channel = next((e[2].channel for e in events if e[2].type == "note_on"), None)
+            for down, up in pedals if channel is not None else ():  # in order: a change lifts before it presses
+                events += [[pedal_tick(down, False), 0, mido.Message("control_change", channel=channel, control=64, value=127)],
+                           [pedal_tick(up, True), 0, mido.Message("control_change", channel=channel, control=64, value=0)]]
     for start_ms, (duration, factor) in holds.items():
         a, b = tick_at(start_ms), tick_at(start_ms + duration)
         tracks[0] += [[a, 2, mido.MetaMessage("set_tempo", tempo=round(tempo_at(a) * factor), time=0)],
@@ -432,9 +453,10 @@ def note_styles(tk, pages, naming, style):
     return rows
 
 
-def render(xml_path, out_pdf, out_midi, naming="letters", style=None):
+def render(xml_path, out_pdf, out_midi, naming="letters", style=None, pedals=()):
     """MusicXML -> (SVG pages, {note id: [start ms, end ms]}, bar start ms); also writes the PDF and a MIDI
-    whose timing matches. With a style (validate_style), noteheads get colors and/or names on both."""
+    whose timing matches. With a style (validate_style), noteheads get colors and/or names on both.
+    Pedal spans (sheet_labels.pedal_spans) go into the MIDI only."""
     tk = verovio.toolkit(False)
     tk.setResourcePath(str(Path(verovio.__file__).parent / "data"))
     tk.setOptions({"pageWidth": 2100, "pageHeight": 2970, "scale": 40, "adjustPageHeight": False})
@@ -454,7 +476,7 @@ def render(xml_path, out_pdf, out_midi, naming="letters", style=None):
         for i in ev.get("off", []):
             if i in notes:
                 notes[i][1] = ev["tstamp"]
-    warp = perform_symbols(tk, out_midi, xml_path)
+    warp = perform_symbols(tk, out_midi, xml_path, pedals, bars)
     notes = {i: [warp(a), warp(b)] for i, (a, b) in notes.items()}
     bars = [warp(b) for b in bars]
     printable = "".join(f'<div class="score-page">{s}</div>' for s in pages)
@@ -606,14 +628,14 @@ def transcribe(source, engine="ByteDance", start=0.0, end=None, title=None, prog
             "downloads": [{"label": label, "url": files_url(p), "name": p.name} for label, p in downloads]}
 
 
-def engrave_and_voice(xml, out, progress, stage):
+def engrave_and_voice(xml, out, progress, stage, pedals=()):
     """MusicXML -> engraved pages, PDF, per-hand audio and falling notes for the Practice Studio.
 
     Shared by audio conversions and uploaded sheets; reports stages `stage` and `stage + 1`.
     """
     progress(stage)
     pdf, midi = out / "score.pdf", out / "score_two_hands.mid"
-    pages, notes, bars = render(xml, pdf, midi)
+    pages, notes, bars = render(xml, pdf, midi, pedals=pedals)
     progress(stage, f"{len(pages)} page{'s' * (len(pages) != 1)}", preview=pages[0])
     progress(stage + 1)
     mp3 = out / "score_piano.mp3"
@@ -1482,9 +1504,9 @@ def sheet_facts(xml, midi):
     return (f"{k.tonic.name.replace('-', '♭')} {k.mode}" if k else "Key unknown"), meter_text, bpm
 
 
-def play_result(xml, out, title, step, recognized=True):
+def play_result(xml, out, title, step, recognized=True, pedals=()):
     """A sheet's MusicXML engraved and voiced for the Studio (stages 2 and 3)."""
-    played = engrave_and_voice(xml, out, step, 2)
+    played = engrave_and_voice(xml, out, step, 2, pedals)
     key_text, meter_text, bpm = sheet_facts(xml, out / "score_two_hands.mid")
     # Bars whose rhythm still doesn't add up: 88% of them really are misread (benchmark), but
     # misread bars whose rhythm adds up go unnoticed. No time signature: nothing can be checked.
@@ -1530,13 +1552,15 @@ def play_sheet(req: SheetRequest):
             set_opening_tempo(score, metronome_mark(path))
             tempo_from_words(score)
             ET.ElementTree(score).write(out / "score.musicxml", encoding="UTF-8", xml_declaration=True)
-            return play_result(out / "score.musicxml", out, title, step)
+            return play_result(out / "score.musicxml", out, title, step,
+                               pedals=pedal_spans(pedal_marks(path), pdf_grid(path)))  # no .omr: the PDF's own bars
         _, scores = sheet_recognition(path, step)
         if len(scores) != 1:  # ponytail: multi-movement books; join them if such sheets turn up
             raise SheetError("This sheet was recognized as several separate pieces. Upload one piece at a time.")
         books = sorted(scores[0].parent.glob("*.omr"))
         placed = place_symbols(music_symbols(path) + tuplet_marks(path), books[0]) if books else []
-        return play_result(sheet_musicxml(scores[0], out / "score.musicxml", placed, metronome_mark(path)), out, title, step)
+        pedals = pedal_spans(pedal_marks(path), omr_grid(books[0]) if books else pdf_grid(path))
+        return play_result(sheet_musicxml(scores[0], out / "score.musicxml", placed, metronome_mark(path)), out, title, step, pedals=pedals)
 
     return start_job(work, ["Reading the sheet", "Recognizing the music", "Engraving the score", "Making the audio"],
                      [0.03, 0.75, 0.07, 0.15], "Could not prepare this sheet for practice. Try a clearer PDF.")

@@ -775,6 +775,151 @@ def place_symbols(symbols, book):
     return placed
 
 
+PEDAL_DOWN, PEDAL_UP = 0xE650, 0xE655  # SMuFL keyboardPedalPed "Ped." and keyboardPedalUp "*"
+
+
+def pedal_marks(pdf_path):
+    """[(page, "down" | "up" | "sim", x, top, bottom)] in page fractions: SMuFL "Ped." and "*" glyphs
+    (MuseScore, Dorico, newer Finale), "sim." (keep pedaling likewise) and the line a "Ped." starts,
+    which changes the pedal at each notch and lifts it at its end hook.
+    Scans and path-only PDFs give none."""
+    found = []
+    with pymupdf.open(pdf_path) as pdf:
+        for page in pdf:
+            W, H = page.rect.width, page.rect.height
+            # ponytail: a line drawn as one path, segments in order (MuseScore); split paths only give the "Ped."
+            paths = [[(it[1], it[2]) for it in d["items"] if it[0] == "l"] for d in page.get_drawings()]
+            for block in page.get_text("rawdict")["blocks"]:
+                for line in block.get("lines", []):
+                    for span in line["spans"]:
+                        x0, y0, x1, y1 = span["bbox"]
+                        if "".join(c["c"] for c in span["chars"]).strip().lower() in ("sim.", "simile"):
+                            found.append((page.number, "sim", x0 / W, y0 / H, y1 / H))
+                        for c in span["chars"]:
+                            code, (x0, y0, x1, y1) = ord(c["c"]), c["bbox"]
+                            if code == PEDAL_UP:
+                                found.append((page.number, "up", (x0 + x1) / 2 / W, y0 / H, y1 / H))
+                            if code != PEDAL_DOWN:
+                                continue
+                            found.append((page.number, "down", x0 / W, y0 / H, y1 / H))  # starts at its note
+                            line = next((p for p in paths if p and abs(p[0][0].y - p[0][1].y) < 0.5
+                                         and x1 - 2 <= p[0][0].x <= x1 + 10 and y0 <= p[0][0].y <= y1 + 2), None)
+                            if not line:
+                                continue
+                            base, points = line[0][0].y, [b for _, b in line]
+                            for k, p in enumerate(points):  # rising above the line: a notch, or the end hook
+                                if p.y < base - 1 and (k == 0 or points[k - 1].y >= base - 1):
+                                    last = all(q.y < base - 1 for q in points[k:])
+                                    found.append((page.number, "up" if last else "down", p.x / W, y0 / H, y1 / H))
+    return found
+
+
+def omr_grid(book):
+    """Audiveris's bars: [(page, top, bottom, [(first note x, right edge) per bar])] per system, in
+    book order and page fractions."""
+    systems = []
+    with zipfile.ZipFile(book) as archive:
+        sheets = sorted((int(m[1]), m[0]) for m in map(lambda n: re.fullmatch(r"sheet#(\d+)/sheet#\1.xml", n),
+                                                      archive.namelist()) if m)
+        for number, name in sheets:
+            root = ET.fromstring(archive.read(name))
+            picture = root.find("picture")
+            W, H = float(picture.get("width")), float(picture.get("height"))
+            for system in root.iter("system"):
+                ys = [float(pt.get("y")) for staff in system.iter("staff") for line in staff.iter("line") for pt in line.iter("point")] or [float("nan")]
+                systems.append((number - 1, min(ys) / H, max(ys) / H,
+                                [((float(st.get("left")) + min((float(sl.get("x-offset")) for sl in st.iter("slot")),
+                                                                default=0)) / W, float(st.get("right")) / W)
+                                 for st in system.iter("stack")]))
+    return systems
+
+
+def pdf_grid(pdf_path):
+    """The same bars from the staff and bar lines a notation program drew, for readings with no
+    .omr (homr). Bar lines run from a staff's top line to a staff's bottom line; a system's lines
+    share one span. A bar's first note is its first stem. ponytail: line-drawn bar lines only;
+    filled-rectangle ones give no grid."""
+    systems = []
+    with pymupdf.open(pdf_path) as pdf:
+        for page in pdf:
+            W, H = page.rect.width, page.rect.height
+            flat, upright = {}, []
+            for d in page.get_drawings():
+                for kind, a, b, *_ in d["items"]:
+                    if kind != "l":
+                        continue
+                    if abs(a.y - b.y) < 0.5 and abs(a.x - b.x) > 20:
+                        flat.setdefault((round(min(a.x, b.x)), round(max(a.x, b.x))), []).append(a.y)
+                    elif abs(a.x - b.x) < 0.5:
+                        upright.append((a.x, min(a.y, b.y), max(a.y, b.y)))
+            staves = []  # five evenly spaced lines of one length
+            for (left, right), ys in flat.items():
+                ys, i = sorted(ys), 0
+                while i + 5 <= len(ys):
+                    gaps = np.diff(ys[i:i + 5])
+                    if 2 < gaps.min() and gaps.max() - gaps.min() < 0.5:
+                        staves.append((ys[i], ys[i + 4], left, right))
+                        i += 5
+                    else:
+                        i += 1
+            near = lambda y, k: next((s[k] for s in staves if abs(y - s[k]) < 1), None)
+            spans = {}
+            for x, top, bottom in upright:
+                key = (near(top, 0), near(bottom, 1))
+                if bottom - top > 5 and None not in key:
+                    spans.setdefault(key, []).append(x)
+            for (top, bottom), xs in sorted(spans.items()):
+                if any(t <= top and bottom <= b and (t, b) != (top, bottom) for t, b in spans):
+                    continue  # inside a system's span: one staff's stems, not its bar lines
+                start = min((s[2] for s in staves if abs(s[0] - top) < 1), default=min(xs))
+                edges = []
+                for x in sorted(xs + [start]):
+                    if not edges or x - edges[-1] > 5:  # double bar lines are one edge
+                        edges.append(x)
+                stems = [x for x, y0, y1 in upright if top - 40 < y0 and y1 < bottom + 40 and x not in xs]
+                if len(edges) > 1:
+                    systems.append((page.number, top / H, bottom / H,
+                                    [(min((x for x in stems if a + 2 < x < b - 2), default=a) / W, b / W)
+                                     for a, b in zip(edges, edges[1:])]))
+    return systems
+
+
+def pedal_spans(marks, systems):
+    """Pedal marks (pedal_marks) on a bar grid (omr_grid or pdf_grid) -> [(down, up)] in bars from
+    the start: bar index + how far from its first note to its end. A "Ped." while the pedal is down changes it;
+    "sim." below the music changes it at every bar until the next "Ped."; the end releases it."""
+    bases, total, events = [], 0, []
+    for system in systems:
+        bases.append(total)
+        total += len(system[3])
+    for page, kind, x, top, bottom in marks:
+        here = [i for i, s in enumerate(systems) if s[0] == page and s[3] and s[1] == s[1]]  # s[1] == s[1]: not NaN
+        if not here:
+            continue
+        above = [i for i in here if systems[i][1] < (top + bottom) / 2]  # pedal marks sit under their system
+        i = max(above, key=lambda i: systems[i][1]) if above else min(here, key=lambda i: systems[i][1])
+        _, _, lowest, bars = systems[i]
+        if kind == "up" and x >= bars[-1][1] - 0.02:  # a line broken at the end of the system goes on
+            continue
+        if kind == "sim" and top < lowest:  # "sim." for something else, inside the staves
+            continue
+        b = next((k for k, (_, right) in enumerate(bars) if x < right), len(bars) - 1)
+        first, right = bars[b]
+        events.append((bases[i] + b + min(max((x - first) / (right - first), 0), 1), kind))
+    downs = sorted(p for p, kind in events if kind == "down")
+    for p, kind in list(events):
+        if kind == "sim" and downs and downs[0] < p:
+            stop = next((d for d in downs if d > p), total)
+            events += [(b, "down") for b in range(int(p), total) if b < stop]
+    spans, down = [], None
+    for p, kind in sorted(events, key=lambda e: (e[0], e[1] != "up")):
+        if kind == "down" or (kind == "up" and down is not None):
+            if down is not None and p > down:
+                spans.append((down, p))
+            down = p if kind == "down" else None
+    return spans + ([(down, total)] if down is not None and down < total else [])
+
+
 def annotate_pdf(source, output, positions, naming, *, show_names=True, color_notes=False,
                  font="sans", label_color="auto", note_colors=None, method="vector",
                  progress=lambda detail: None):
