@@ -120,12 +120,14 @@ What playback picks up from the sheet:
 - **Sustain pedal** (both reading engines): read from the same text layer. SMuFL "Ped." and
   "*" glyphs, the bracket line a "Ped." starts (each notch is a pedal change, the end hook
   lifts it), and "sim." under the music (a change at every bar line until the next "Ped.").
+  A bracket that runs off the end of a system is followed onto the next one, where it
+  starts again at the left with no "Ped.".
   Marks go on bars from Audiveris's measure grid, or for homr from the PDF's own staff and
   bar lines. Within a bar they snap to the notes in order: down at the note, up on the
   note after the hook. They're written into the score as pedal marks, so the engraved score
-  shows "Ped." and its brackets, and both hands play with the pedal. Limits: scans and shape-only PDFs give no pedal; a line
-  that reaches the end of a system counts as continuing, so the pedal stays down until the
-  next mark; older Finale (Maestro) pedal glyphs aren't read.
+  shows "Ped." and its brackets, and both hands play with the pedal. Limits: scans and shape-only PDFs give no pedal; if a
+  broken bracket's rest isn't found on the next system, the pedal stays down until the next
+  mark; older Finale (Maestro) pedal glyphs aren't read.
 
 Text reading needs Tesseract's English data in Audiveris's folder (one time, 23 MB):
 
