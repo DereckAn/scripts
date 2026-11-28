@@ -6,9 +6,11 @@ import json
 import math
 import re
 from fractions import Fraction
+import shutil
 import subprocess
 import sys
 import tempfile
+import wave
 import threading
 import time
 import traceback
@@ -48,6 +50,18 @@ BEATS = None  # beat_this tracker, loaded on first run
 SOUNDFONT = str(Path(__file__).parent / "soundfonts" / "GeneralUser-GS.sf2")
 WORK = (Path(tempfile.gettempdir()) / "piano-to-score").resolve()  # results live here; the web server may serve only this folder
 WORK.mkdir(exist_ok=True)
+KEEP_DAYS = 7  # uploads and results older than this are deleted at startup and on each new upload
+
+
+def sweep_work():
+    """Delete WORK folders and files last changed more than KEEP_DAYS ago."""
+    old = time.time() - KEEP_DAYS * 86400
+    for item in WORK.iterdir():
+        if item.stat().st_mtime < old:
+            shutil.rmtree(item, ignore_errors=True) if item.is_dir() else item.unlink(missing_ok=True)
+
+
+sweep_work()
 
 
 def beat_pos(t, beats):
@@ -623,11 +637,11 @@ def engrave_and_voice(xml, out, progress, stage):
     progress(stage, f"{len(pages)} page{'s' * (len(pages) != 1)}", preview=pages[0])
     progress(stage + 1)
     mp3 = out / "score_piano.mp3"
-    synth(midi, mp3)
-    hand_audio, waterfall = {}, []
-    for hand, path in split_hands(midi, out).items():
+    synth((midi, mp3))
+    hand_audio, waterfall, hands = {}, [], split_hands(midi, out)
+    synth(*((path, out / f"score_{hand}.mp3") for hand, path in hands.items()))  # one length: Studio's clock is the right hand
+    for hand, path in hands.items():
         hand_audio[hand] = out / f"score_{hand}.mp3"
-        synth(path, hand_audio[hand])
         waterfall += [[round(n.start, 3), round(n.end, 3), n.pitch, hand[0]]
                       for inst in pretty_midi.PrettyMIDI(str(path)).instruments for n in inst.notes]
     progress(stage + 1, f"{fmt_time(max((e for _, e in notes.values()), default=0) / 1000)} of score audio")
@@ -638,14 +652,17 @@ def engrave_and_voice(xml, out, progress, stage):
             "downloads": [("PDF", pdf), ("MusicXML", xml), ("Two-hand MIDI", midi), ("Score audio (MP3)", mp3)]}
 
 
-def synth(midi, mp3):
-    """MIDI -> MP3 with the piano soundfont."""
-    wav = mp3.with_suffix(".wav")
-    subprocess.run(["fluidsynth", "-ni", "-q", "-g", "0.8", "-r", "44100", "-F", str(wav), SOUNDFONT, str(midi)],
-                   check=True, capture_output=True, timeout=600)
-    subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-y", "-i", str(wav), "-q:a", "3", str(mp3)],
-                   check=True, capture_output=True, timeout=600)
-    wav.unlink()
+def synth(*pairs):
+    """(MIDI, MP3) pairs -> MP3s with the piano soundfont, each padded with silence to the longest."""
+    wavs = [mp3.with_suffix(".wav") for _, mp3 in pairs]
+    for (midi, _), wav in zip(pairs, wavs):
+        subprocess.run(["fluidsynth", "-ni", "-q", "-g", "0.8", "-r", "44100", "-F", str(wav), SOUNDFONT, str(midi)],
+                       check=True, capture_output=True, timeout=600)
+    seconds = max(wave.open(str(wav)).getnframes() / 44100 for wav in wavs)
+    for (_, mp3), wav in zip(pairs, wavs):
+        subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-y", "-i", str(wav), "-af", f"apad=whole_dur={seconds}",
+                        "-q:a", "3", str(mp3)], check=True, capture_output=True, timeout=600)
+        wav.unlink()
 
 
 def split_hands(midi, out):
@@ -686,6 +703,7 @@ def index():
 @app.post("/api/source")
 async def add_source(file: UploadFile | None = None, link: str = Form("")):
     """Upload a file or fetch a link -> source id plus facts for the file chip and waveform."""
+    sweep_work()
     folder = Path(tempfile.mkdtemp(prefix="src-", dir=WORK))
     try:
         if link.strip():
@@ -706,7 +724,11 @@ async def add_source(file: UploadFile | None = None, link: str = Form("")):
             raise UserError("Choose a recording or paste a link first.")
         info = await run_in_threadpool(probe, path)
     except UserError as e:
+        shutil.rmtree(folder, ignore_errors=True)
         return JSONResponse({"error": str(e)}, status_code=400)
+    except BaseException:
+        shutil.rmtree(folder, ignore_errors=True)
+        raise
     SOURCES[folder.name] = (path, title)
     return {"id": folder.name, "title": title, "url": files_url(path), **info}
 
@@ -753,6 +775,7 @@ def musicxml_source(upload, target):
 
 @app.post("/api/sheets/source")
 async def add_sheet(file: UploadFile):
+    sweep_work()
     folder = Path(tempfile.mkdtemp(prefix="sheet-", dir=WORK))
     try:
         ext = Path(file.filename or "").suffix.lower()
@@ -776,7 +799,11 @@ async def add_sheet(file: UploadFile):
         if ext not in MUSICXML_TYPES:
             info = {**await run_in_threadpool(pdf_info, path), "kind": "pdf"}
     except SheetError as exc:
+        shutil.rmtree(folder, ignore_errors=True)
         return JSONResponse({"error": str(exc)}, status_code=400)
+    except BaseException:
+        shutil.rmtree(folder, ignore_errors=True)
+        raise
     title = Path(file.filename).stem
     SHEETS[folder.name] = (path, title)
     return {"id": folder.name, "title": title, "url": files_url(path), **info}
@@ -825,7 +852,7 @@ def midi_musicxml(midi, target, title, facts=None):
             signature.activeSite.replace(signature, copy.deepcopy(opening))
         if facts.get("bpm"):
             mark = part.recurse().getElementsByClass(tempo.MetronomeMark).first()
-            if mark is not None and mark.offset == 0:
+            if mark is not None and mark.getOffsetInHierarchy(part) == 0:  # not a later mark at its bar's start
                 mark.activeSite.remove(mark)
             part.getElementsByClass(stream.Measure).first().insert(0, tempo.MetronomeMark(number=facts["bpm"]))
     score.write("musicxml", fp=target)

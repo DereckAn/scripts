@@ -234,7 +234,8 @@ vector artwork; external fonts/images must be embedded or converted to paths.
   Jobs and cached sources are
   tracked in memory for the current server session; files live in the temporary
   `piano-to-score` folder. Recognition diagnostics are in `recognized/recognition.log`
-  below the upload's temporary folder.
+  below the upload's temporary folder. Uploads and results are kept for 7 days (`KEEP_DAYS`
+  in `piano.py`), then deleted at the next start or upload; a refused upload is deleted at once.
 - Cancellation takes effect at the next stage boundary.
 
 ## Checks

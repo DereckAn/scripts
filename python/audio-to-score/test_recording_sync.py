@@ -40,6 +40,26 @@ class RecordingSyncTests(unittest.TestCase):
             self.assertIs(transcription.bytedance(), transcription.bytedance())
         self.assertEqual(len(built), 1)
         self.assertNotIn("import piano", Path("recording_sync.py").read_text())
+    def test_long_inputs_align_on_capped_frames(self):
+        """A long recording would make huge alignment matrices: the frames are capped (here to 40 for
+        ~9 s, as 3000 caps a 20-minute piece), and the chord search still pins every bar exactly."""
+        import librosa
+        from unittest import mock
+        import recording_sync
+        shapes, dtw = [], librosa.sequence.dtw
+        with tempfile.TemporaryDirectory() as folder, mock.patch.object(recording_sync, "MAX_FRAMES", 40), \
+                mock.patch.object(librosa.sequence, "dtw", lambda X, Y, **k: shapes.append((X.shape[1], Y.shape[1])) or dtw(X=X, Y=Y, **k)):
+            score = pretty_midi.PrettyMIDI()
+            track = pretty_midi.Instrument(0)
+            for bar, chord in enumerate(CHORDS):
+                track.notes += [pretty_midi.Note(80, p, bar, bar + 1) for p in chord]
+            score.instruments.append(track)
+            score.write(str(Path(folder) / "score.mid"))
+            played = [(1 + 2 * bar + 0.01 * i, 1 + 2 * bar + 1.9, p) for bar, chord in enumerate(CHORDS)
+                      for i, p in enumerate(chord)]
+            pins = bar_pins(Path(folder) / "score.mid", [0, 1, 2, 3], played)
+        self.assertTrue(shapes and max(max(s) for s in shapes) <= 41, shapes)
+        self.assertEqual([round(t, 2) for _, t, _ in pins], [1.0, 3.0, 5.0, 7.0])
 
     def test_timing_map_keeps_confirmed_and_plausible_pins(self):
         pins = [(0, 1.0, 3), (1, 3.0, 2), (2, 5.2, 0), (3, 12.0, 0), (4, 9.0, 3), (5, 8.0, 2)]
