@@ -1195,7 +1195,7 @@ tailwind.config = { theme: { extend: {
       if (S.lastBeat !== null && b !== S.lastBeat) click(beat === 0);
       S.lastBeat = b;
     }
-    if (players()[0].ended || t >= S.d.duration + 0.5) { pause(); seek(S.loop ? S.loop[0] : 0); return; }
+    if (players().every(a => a.ended) || t >= S.d.duration + 0.5) { pause(); seek(S.loop ? S.loop[0] : 0); return; }
     frame();
     requestAnimationFrame(tick);
   }
