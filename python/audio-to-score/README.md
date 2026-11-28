@@ -108,7 +108,10 @@ What playback picks up from the sheet:
   to the MIDI tempo and the score's note/bar times are shifted to match, so highlighting,
   waterfall and audio stay in step. Scans and PDFs drawn only as shapes have no font
   glyphs, so these symbols aren't found there.
-- Not yet: metronome marks like "♩ = 50" (the note symbol can't be read as text).
+- **Metronome marks** like "♩ = 80": the opening mark sets the starting speed when the PDF was
+  exported from notation software (MuseScore, Finale, Dorico draw the note as a SMuFL glyph with
+  "= 80" as text). Scans and LilyPond PDFs have no such text, so those start at ♩ = 120;
+  later metronome changes are not read yet.
 
 Text reading needs Tesseract's English data in Audiveris's folder (one time, 23 MB):
 

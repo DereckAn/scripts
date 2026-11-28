@@ -770,6 +770,35 @@ class SheetLabelsTests(unittest.TestCase):
             self.assertEqual(broken_bar_list(root), ([], 5))
             self.assertIsNone(fix_meter(root))  # already right: left alone
 
+    def test_opening_tempo_from_metronome_mark(self):
+        """A "♩ = 80" read from the PDF starts playback at 80 instead of 120; a tempo in the file wins."""
+        def score(sound=''):
+            return ET.fromstring('<score-partwise><part id="P1"><measure number="1"><attributes><divisions>1</divisions>'
+                                 f'</attributes>{sound}<note><pitch><step>C</step><octave>4</octave></pitch>'
+                                 '<duration>4</duration></note></measure></part></score-partwise>')
+        root = score()
+        piano.set_opening_tempo(root, 80)
+        self.assertEqual([t.get('tempo') for t in root.iter('sound')], ['80'])
+        self.assertEqual(piano.tempo_from_words(root), [])  # a number in the file: no word-based steps
+        root = score('<direction><direction-type><words/></direction-type><sound tempo="66"/></direction>')
+        piano.set_opening_tempo(root, 80)
+        self.assertEqual([t.get('tempo') for t in root.iter('sound')], ['66'])
+
+    def test_zero_divisions_bar_is_retimed(self):
+        """Audiveris's <divisions>0</divisions> (Una Mattina's last bar) used to crash the bar check."""
+        root = ET.fromstring(
+            '<score-partwise><part id="P1">'
+            '<measure number="1"><attributes><divisions>8</divisions><time><beats>4</beats><beat-type>4</beat-type></time>'
+            '</attributes><note><pitch><step>C</step><octave>4</octave></pitch><duration>32</duration><type>whole</type></note></measure>'
+            '<measure number="2"><attributes><divisions>0</divisions></attributes>'
+            '<note><pitch><step>B</step><octave>4</octave></pitch><duration>1</duration><type>whole</type></note>'
+            '<backup><duration>1</duration></backup><note><rest/><duration>1</duration><staff>2</staff></note></measure>'
+            '</part></score-partwise>')
+        self.assertEqual(broken_bar_list(root), ([], 2))  # repaired in place, no ZeroDivisionError
+        bar = root.findall('part/measure')[1]
+        self.assertEqual([d.text for d in bar.iter('duration')], ['32', '32', '32'])
+        self.assertEqual(bar.findtext('attributes/divisions'), '8')
+
 
 if __name__ == '__main__':
     unittest.main()
