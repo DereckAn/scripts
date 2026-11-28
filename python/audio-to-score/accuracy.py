@@ -189,7 +189,7 @@ def read_sheet(pdf, folder):
     import hashlib
     import json
     import piano
-    from sheet_labels import RECOGNITION_VERSION, music_symbols, place_symbols, recognize, tuplet_marks
+    from sheet_labels import RECOGNITION_VERSION, recognize
     pdf, folder = Path(pdf), Path(folder)
     key = f"{hashlib.sha256(pdf.read_bytes()).hexdigest()[:16]}-v{RECOGNITION_VERSION}"
     cache = folder / key
@@ -200,10 +200,9 @@ def read_sheet(pdf, folder):
         cache.mkdir(parents=True, exist_ok=True)
         scores = recognize(pdf, cache, lambda detail: print("  …", detail))
         marker.write_text(json.dumps([str(s.relative_to(cache)) for s in scores]))
-    scores = piano.pick_reading(pdf, scores, cache)  # as the app does
-    books = sorted(scores[0].parent.glob("*.omr"))
-    placed = place_symbols(music_symbols(pdf) + tuplet_marks(pdf), books[0]) if books else []
-    return piano.sheet_musicxml(scores[0], folder / "score.musicxml", placed)
+    scores = piano.pick_reading(pdf, scores, cache)
+    xml, _ = piano.prepare_audiveris_score(pdf, scores, folder / "score.musicxml")
+    return xml
 
 
 def read_sheet_homr(pdf, folder):
