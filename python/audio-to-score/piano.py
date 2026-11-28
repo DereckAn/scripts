@@ -39,7 +39,7 @@ from sheet_labels import (SheetError, SHEET_STAGES, NAMING, audiveris_command,
                           ai_model, clean_pdf, tracer_command, image_to_pdf, IMAGE_TYPES,
                           FONTS, FONT_CSS, rgb, contrast_color, recognition_copy, RECOGNITION_VERSION,
                           music_symbols, place_symbols, tuplet_marks, broken_bars, broken_bar_list, CLEARLY_FEWER,
-                          restore_dropped_bars,
+                          restore_dropped_bars, printed_clefs, omr_clefs, clef_bars,
                           homr_command, homr_read, fix_zero_divisions, metronome_mark, pedal_marks, pedal_spans, omr_grid, pdf_grid,
                           tempo_marks, tempo_bars, TEMPO_TERMS, TEMPO_WORDS, SLOWER, FASTER, BACK)
 
@@ -963,7 +963,7 @@ def pick_reading(pdf, scores, folder):
     return readings[1] if broken[1] <= broken[0] - CLEARLY_FEWER else readings[0]
 
 
-def sheet_musicxml(mxl, xml, placed=(), tempos=()):
+def sheet_musicxml(mxl, xml, placed=(), tempos=(), clefs=((), ())):
     """Unpack Audiveris's compressed .mxl, repair what Verovio can't read and add tempo steps.
     (Rewriting it through music21 fails on recognized scores whose voices don't line up.)"""
     with zipfile.ZipFile(mxl) as archive:
@@ -971,6 +971,7 @@ def sheet_musicxml(mxl, xml, placed=(), tempos=()):
         score = ET.fromstring(archive.read(root))
     fix_zero_divisions(score)  # first: every repair below divides by divisions
     restore_dropped_bars(score)  # before anything counts bars: tempo marks and pedals go by bar index
+    apply_clefs(score, *clefs)  # (read, printed): see apply_clefs
     fix_chord_beams(score)
     mark_symbols(score, placed)  # before duplets: symbols are placed at the recognized onsets
     apply_tuplets(score, placed)
@@ -980,6 +981,70 @@ def sheet_musicxml(mxl, xml, placed=(), tempos=()):
     tempo_from_words(score)
     ET.ElementTree(score).write(xml, encoding="UTF-8", xml_declaration=True)
     return xml
+
+
+STEPS = "CDEFGAB"
+MIDDLE_LINE = {"G": 4 * 7 + 6, "F": 3 * 7 + 1}  # B4 and D3: the note on a staff's middle line
+CLEF_LINE = {"G": "2", "F": "4"}
+ACCIDENTALS = {"sharp": 1, "flat": -1, "natural": 0, "double-sharp": 2, "sharp-sharp": 2, "flat-flat": -2}
+
+
+def apply_clefs(root, read, printed):
+    """Notes moved from the clefs Audiveris read them with to the clefs on the sheet, both as
+    sheet_labels.clef_bars [(bar, staff, sign, octaves)]. Audiveris can miss a clef (it then reads
+    the staff as treble) or the "8" above one: Once upon a December's left hand came out a sixth
+    or an octave off for 47 bars. A note moves by the staff steps between the two clefs; its sharp
+    or flat comes from its own accidental, an earlier one in the bar, or the key. The score's clefs
+    are set to the sheet's (MusicXML pitches sound as written; the "8" is for display).
+    Returns how many notes moved."""
+    # ponytail: a clef change mid-bar counts from the bar's start (see #11)
+    changes = {}
+    for kind, clefs in (("read", read), ("printed", printed)):
+        for bar, staff, sign, octaves in clefs:
+            changes.setdefault(bar, {}).setdefault(str(staff), {})[kind] = (sign, octaves)
+    position = lambda clef: MIDDLE_LINE[clef[0]] + 7 * clef[1]
+    moved = 0
+    for part in root.findall("part"):
+        now, fifths = {}, 0  # per staff: {"read": clef, "printed": clef}
+        for i, measure in enumerate(part.findall("measure")):
+            for staff, clefs in changes.get(i, {}).items():
+                now.setdefault(staff, {}).update(clefs)
+            fifths = int(measure.findtext("attributes/key/fifths") or fifths)
+            keyed = {step: (1 if fifths > 0 else -1) for step in ("FCGDAEB"[:fifths] if fifths > 0 else "BEADGCF"[:-fifths])}
+            for clef in measure.iter("clef"):
+                state = now.get(clef.get("number", "1"), {})
+                if "printed" in state:
+                    sign, octaves = state["printed"]
+                    for child in list(clef):
+                        clef.remove(child)
+                    ET.SubElement(clef, "sign").text, ET.SubElement(clef, "line").text = sign, CLEF_LINE[sign]
+                    if octaves:
+                        ET.SubElement(clef, "clef-octave-change").text = str(octaves)
+            in_bar = {}  # (step, octave) -> alter set by an accidental earlier in this bar
+            for note in measure.iter("note"):
+                pitch, state = note.find("pitch"), now.get(note.findtext("staff") or "1", {})
+                if pitch is None or "read" not in state or "printed" not in state:
+                    continue
+                shift = position(state["printed"]) - position(state["read"])
+                if not shift:
+                    continue
+                d = int(pitch.findtext("octave")) * 7 + STEPS.index(pitch.findtext("step")) + shift
+                step, octave = STEPS[d % 7], d // 7
+                accidental = note.findtext("accidental")
+                if accidental in ACCIDENTALS:
+                    in_bar[(step, octave)] = alter = ACCIDENTALS[accidental]
+                elif shift % 7 == 0:
+                    alter = int(float(pitch.findtext("alter") or 0))
+                else:
+                    alter = in_bar.get((step, octave), keyed.get(step, 0))
+                pitch.find("step").text, pitch.find("octave").text = step, str(octave)
+                for old in pitch.findall("alter"):
+                    pitch.remove(old)
+                if alter:
+                    pitch.insert(1, ET.Element("alter"))
+                    pitch[1].text = str(alter)
+                moved += 1
+    return moved
 
 
 def set_tempos(root, marks):
@@ -1628,7 +1693,8 @@ def play_sheet(req: SheetRequest):
         placed = place_symbols(music_symbols(path) + tuplet_marks(path), books[0]) if books else []
         grid = omr_grid(books[0]) if books else pdf_grid(path)
         tempos = sheet_tempos(path, grid)  # exact text beats Audiveris's OCR
-        return play_result(sheet_musicxml(scores[0], out / "score.musicxml", placed, tempos), out, title, step,
+        clefs = (clef_bars(omr_clefs(books[0]), grid), clef_bars(printed_clefs(path), grid)) if books else ((), ())
+        return play_result(sheet_musicxml(scores[0], out / "score.musicxml", placed, tempos, clefs), out, title, step,
                            pedals=pedal_spans(pedal_marks(path), grid))
 
     return start_job(work, ["Reading the sheet", "Recognizing the music", "Engraving the score", "Making the audio"],

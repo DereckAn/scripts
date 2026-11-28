@@ -789,6 +789,80 @@ def tempo_bars(marks, systems):
     return sorted(placed, key=lambda m: m[0])
 
 
+# SMuFL clefs -> (sign, octaves away from the plain clef: an "8" or "15" above or below it)
+SMUFL_CLEFS = {0xE050: ("G", 0), 0xE051: ("G", -2), 0xE052: ("G", -1), 0xE053: ("G", 1), 0xE054: ("G", 2),
+               0xE062: ("F", 0), 0xE063: ("F", -2), 0xE064: ("F", -1), 0xE065: ("F", 1), 0xE066: ("F", 2)}
+
+
+def printed_clefs(pdf_path):
+    """Every G and F clef drawn as a SMuFL glyph: [(page, sign, octaves, x, y)], positions as
+    page fractions. Empty for scans and LilyPond PDFs."""
+    found = []
+    with pymupdf.open(pdf_path) as pdf:
+        for page in pdf:
+            W, H = page.rect.width, page.rect.height
+            for block in page.get_text("rawdict")["blocks"]:
+                for line in block.get("lines", []):
+                    for span in line["spans"]:
+                        for c in span["chars"]:
+                            if ord(c["c"]) in SMUFL_CLEFS:
+                                x0, y0, x1, y1 = c["bbox"]
+                                found.append((page.number, *SMUFL_CLEFS[ord(c["c"])], x0 / W, (y0 + y1) / 2 / H))
+    return found
+
+
+def omr_clefs(book):
+    """The clefs Audiveris read its notes with, in printed_clefs' form: the ones in its .omr book,
+    and a treble clef at the start of each staff where it found none (it reads such a staff as
+    treble: Once upon a December's bass clefs with an "8" above, from the second line on)."""
+    found = []
+    octaves = {"8VA": 1, "8VB": -1, "15MA": 2, "15MB": -2}
+    with zipfile.ZipFile(book) as archive:
+        sheets = sorted((int(m[1]), m[0]) for m in map(lambda n: re.fullmatch(r"sheet#(\d+)/sheet#\1.xml", n),
+                                                      archive.namelist()) if m)
+        for number, name in sheets:
+            root = ET.fromstring(archive.read(name))
+            picture = root.find("picture")
+            W, H = float(picture.get("width")), float(picture.get("height"))
+            clefs = {}
+            for clef in root.iter("clef"):
+                bounds, shape = clef.find("bounds"), clef.get("shape") or ""
+                if bounds is None or None in map(bounds.get, "xywh") or clef.get("kind") not in ("TREBLE", "BASS"):
+                    continue
+                x, y, w, h = (float(bounds.get(k)) for k in "xywh")
+                clefs.setdefault(clef.get("staff"), []).append(x)
+                found.append((number - 1, "G" if clef.get("kind") == "TREBLE" else "F",
+                              octaves.get(shape.rsplit("_", 1)[-1], 0), x / W, (y + h / 2) / H))
+            for staff in root.iter("staff"):
+                header, ys = staff.find("header"), [float(pt.get("y")) for pt in staff.iter("point")]
+                if header is None or not ys or any(x <= float(header.get("stop")) for x in clefs.get(staff.get("id"), [])):
+                    continue
+                found.append((number - 1, "G", 0, float(header.get("start")) / W, sum(ys) / len(ys) / H))
+    return found
+
+
+def clef_bars(clefs, systems):
+    """Clefs (printed_clefs or omr_clefs) on a bar grid (omr_grid or pdf_grid) ->
+    [(bar index, staff, sign, octaves)], staff 1 or 2 (upper or lower half of the system). A clef
+    just before a bar line (a change, or the courtesy clef at a system's end) belongs to the next
+    bar; of two in one bar, the later one."""
+    bases, total, placed = [], 0, []
+    for system in systems:
+        bases.append(total)
+        total += len(system[3])
+    for page, sign, octaves, x, y in clefs:
+        i = next((i for i, s in enumerate(systems) if s[0] == page and s[3] and s[1] - 0.01 <= y <= s[2] + 0.01), None)
+        if i is None:
+            continue
+        _, top, bottom, bars = systems[i]
+        b = next((k for k, (_, right) in enumerate(bars) if x < right), len(bars) - 1)
+        if x > bars[b][1] - 0.03:  # drawn right before the bar line
+            b += 1
+        placed.append((bases[i] + b, 1 if y < (top + bottom) / 2 else 2, x, sign, octaves))
+    last = {(bar, staff): (sign, octaves) for bar, staff, x, sign, octaves in sorted(placed)}
+    return sorted((bar, staff, *clef) for (bar, staff), clef in last.items())
+
+
 def place_symbols(symbols, book):
     """Map page positions to music: [{"kind", "bar", "quarter", "staves"}], using Audiveris's
     measure stacks (page x-range per bar) and their time slots. bar is the 0-based index across
