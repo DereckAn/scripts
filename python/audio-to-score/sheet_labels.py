@@ -459,10 +459,6 @@ def restore_dropped_bars(root):
     for part in root.findall("part"):
         divisions, meter, staves, previous = 1, None, 1, None
         for measure in part.findall("measure"):
-            divisions = int(measure.findtext("attributes/divisions") or divisions)
-            staves = int(measure.findtext("attributes/staves") or staves)
-            if measure.find("attributes/time/beats") is not None:
-                meter = Fraction(int(measure.findtext("attributes/time/beats")) * 4, int(measure.findtext("attributes/time/beat-type")))
             number = int(measure.get("number")) if (measure.get("number") or "").isdigit() else None
             if number and previous and meter and number > previous + 1:
                 at = list(part).index(measure)
@@ -480,6 +476,10 @@ def restore_dropped_bars(root):
                     part.insert(at, bar)
                     at += 1
                     restored.append(missing)
+            divisions = int(measure.findtext("attributes/divisions") or divisions)
+            staves = int(measure.findtext("attributes/staves") or staves)
+            if measure.find("attributes/time/beats") is not None:
+                meter = Fraction(int(measure.findtext("attributes/time/beats")) * 4, int(measure.findtext("attributes/time/beat-type")))
             previous = number or previous
     return restored
 

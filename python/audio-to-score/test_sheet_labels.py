@@ -1114,6 +1114,21 @@ class SheetLabelsTests(unittest.TestCase):
         clef = root.find('part/measure/attributes/clef')
         self.assertEqual((clef.findtext('sign'), clef.findtext('clef-octave-change')), ('F', '1'), 'The "8" is shown')
 
+    def test_dropped_bar_uses_the_meter_and_divisions_before_the_gap(self):
+        from sheet_labels import bar_length, restore_dropped_bars
+
+        root = ET.fromstring(
+            '<score-partwise><part><measure number="1"><attributes>'
+            '<divisions>4</divisions><time><beats>4</beats><beat-type>4</beat-type></time>'
+            '<staves>2</staves></attributes></measure><measure number="3"><attributes>'
+            '<divisions>8</divisions><time><beats>3</beats><beat-type>4</beat-type></time>'
+            '<staves>1</staves></attributes></measure></part></score-partwise>'
+        )
+        self.assertEqual(restore_dropped_bars(root), [2])
+        bar = root.find('part/measure[@number="2"]')
+        self.assertEqual(bar_length(bar, 4), 4)
+        self.assertEqual([n.findtext('staff') for n in bar.findall('note')], ['1', '2'])
+
 
 if __name__ == '__main__':
     unittest.main()
