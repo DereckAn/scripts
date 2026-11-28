@@ -112,9 +112,11 @@ What playback picks up from the sheet:
   notation software (MuseScore, Finale, Dorico draw the note as a SMuFL glyph with "= 80" as
   text). Each one sets the speed from the bar it sits over. Scans and LilyPond PDFs have no such
   text, so those start at ♩ = 120 (or at their tempo word).
-- **Tempo words with homr** ("Allegretto", "rit.", "a tempo"): homr doesn't read text, so they're
-  taken from the PDF's text layer and put on the bar they sit over, then played like Audiveris's
-  (a mid-bar "rit." starts at its bar).
+- **Tempo words from the PDF** ("Allegretto", "rit.", "cedere", "a tempo", "T°"), both reading
+  engines: taken from the PDF's text layer and put on the bar they sit over. They replace
+  Audiveris's own reading of them, whose OCR drops "T°" and turns "più lento" into "lento". "più
+  lento" / "più allegro" go a step slower or faster than the current tempo (×0.85 / ×1.15);
+  "meno" turns that around. A mid-bar "rit." starts at its bar.
 - **Sustain pedal** (both reading engines): read from the same text layer. SMuFL "Ped." and
   "*" glyphs, the bracket line a "Ped." starts (each notch is a pedal change, the end hook
   lifts it), and "sim." under the music (a change at every bar line until the next "Ped.").
