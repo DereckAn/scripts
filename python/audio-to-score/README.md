@@ -117,8 +117,8 @@ What playback picks up from the sheet:
   lifts it), and "sim." under the music (a change at every bar line until the next "Ped.").
   Marks go on bars from Audiveris's measure grid, or for homr from the PDF's own staff and
   bar lines. Within a bar they snap to the notes in order: down at the note, up on the
-  note after the hook. The pedal is written into the MIDI only (CC64, both hands), so the
-  engraved score doesn't show it. Limits: scans and shape-only PDFs give no pedal; a line
+  note after the hook. They're written into the score as pedal marks, so the engraved score
+  shows "Ped." and its brackets, and both hands play with the pedal. Limits: scans and shape-only PDFs give no pedal; a line
   that reaches the end of a system counts as continuing, so the pedal stays down until the
   next mark; older Finale (Maestro) pedal glyphs and filled-rectangle bar lines aren't read.
 
