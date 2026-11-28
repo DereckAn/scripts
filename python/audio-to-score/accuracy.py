@@ -206,6 +206,17 @@ def read_sheet(pdf, folder):
     return piano.sheet_musicxml(scores[0], folder / "score.musicxml", placed)
 
 
+def read_sheet_homr(pdf, folder):
+    """The sheet through the app's homr path (cached in `folder` per file contents)."""
+    import hashlib
+    from sheet_labels import homr_read
+    cache = Path(folder) / f"homr-{hashlib.sha256(Path(pdf).read_bytes()).hexdigest()[:16]}"
+    if not (cache / "score.musicxml").is_file():
+        cache.mkdir(parents=True, exist_ok=True)
+        homr_read(pdf, cache, lambda detail: print("  …", detail))
+    return cache / "score.musicxml"
+
+
 def report(result, label):
     r = result
     f1 = 2 * r["recall"] * r["precision"] / (r["recall"] + r["precision"]) if r["recall"] + r["precision"] else 0

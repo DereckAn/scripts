@@ -581,6 +581,9 @@ tailwind.config = { theme: { extend: {
         <button id="pdf-label" type="button" disabled class="px-space-lg py-3 rounded-lg bg-primary-container text-on-primary hover:bg-primary font-label-lg text-label-lg flex items-center justify-center gap-space-sm"><span class="material-symbols-outlined text-[20px]">auto_fix_high</span><span>Apply to sheet</span></button>
         <div class="flex flex-col gap-space-xs pt-space-sm">
           <p id="pdf-musicxml-hint" hidden class="font-body-sm text-body-sm text-on-surface-variant">MusicXML has the exact notes: play it in the Practice Studio, where note names and colors are available. Labeling and Clean PDF need a PDF page.</p>
+          <label id="pdf-engine-control" class="flex flex-col gap-space-xs font-label-lg text-label-lg text-primary" for="pdf-engine">Reading engine<select id="pdf-engine" class="bg-surface-container-low rounded-lg p-space-sm font-body-md text-body-md"><option value="homr" selected>homr (faster)</option><option value="audiveris">Audiveris</option></select></label>
+          <p id="pdf-engine-hint" class="font-body-sm text-body-sm text-on-surface-variant">homr reads most sheets more accurately; Audiveris does better on dense pieces with tuplets.</p>
+          <p id="pdf-homr-setup" hidden class="font-body-sm text-body-sm text-on-surface-variant">homr isn't installed. See README.md.</p>
           <button id="pdf-play" type="button" disabled class="px-space-lg py-2.5 rounded-lg bg-surface-container-low text-primary hover:bg-surface-container-high font-label-lg text-label-lg flex items-center justify-center gap-space-sm"><span class="material-symbols-outlined text-[20px]">piano</span><span>Play in Practice Studio</span></button>
           <p class="font-body-sm text-body-sm text-on-surface-variant">No recording needed: the notes are read from the sheet, then you can listen, loop, slow down and practise each hand. The score is re-engraved from what was recognized.</p>
         </div>
@@ -905,7 +908,8 @@ tailwind.config = { theme: { extend: {
   const chip = (text, strong) => `<span class="px-2.5 py-0.5 rounded-full ${strong ? 'bg-secondary-container text-on-secondary-container font-label-md text-label-md uppercase tracking-wider font-semibold' : 'bg-surface-container-high text-on-surface-variant font-label-mono text-label-mono'}">${text}</span>`;
   const esc = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
   // ---------- PDF note names (same source, job and download patterns as audio)
-  const pdf = { source: null, kind: null, job: null, ready: false, ai: false, clean: false, loading: false };
+  const pdf = { source: null, kind: null, job: null, ready: false, homr: false, ai: false, clean: false, loading: false };
+  const engineReady = () => $('pdf-engine').value === 'homr' ? pdf.homr : pdf.ready;
   const paletteInputs = [...document.querySelectorAll('[data-note-color]')];
   const defaultPalette = Object.fromEntries(paletteInputs.map(input => [input.dataset.noteColor, input.value]));
   const sheetStyle = () => ({
@@ -943,7 +947,9 @@ tailwind.config = { theme: { extend: {
     $('pdf-label').disabled = !pdf.source || !pdf.ready || exact || busy || pdf.loading || !(style.show_names || style.color_notes);
     $('pdf-musicxml-hint').hidden = !exact;
     $('pdf-clean').disabled = !pdf.source || !pdf.clean || exact || busy || pdf.loading;
-    $('pdf-play').disabled = !pdf.source || !(pdf.ready || exact) || busy || pdf.loading;
+    $('pdf-play').disabled = !pdf.source || !(engineReady() || exact) || busy || pdf.loading;
+    $('pdf-engine-control').hidden = $('pdf-engine-hint').hidden = exact; $('pdf-engine').disabled = busy;
+    $('pdf-homr-setup').hidden = exact || pdf.homr || $('pdf-engine').value !== 'homr';
     $('pdf-input').disabled = !!pdf.job || pdf.loading;
     $('pdf-style-controls').disabled = busy;
     $('pdf-name-controls').disabled = busy || !style.show_names;
@@ -959,7 +965,7 @@ tailwind.config = { theme: { extend: {
     document.querySelectorAll('input[name=color-method]').forEach(x => x.closest('.choice').classList.toggle('selected', x.checked));
     stylePreview();
   };
-  ['pdf-show-names', 'pdf-color-notes', 'pdf-font', 'pdf-label-color-mode'].forEach(id => $(id).onchange = pdfControls);
+  ['pdf-show-names', 'pdf-color-notes', 'pdf-font', 'pdf-label-color-mode', 'pdf-engine'].forEach(id => $(id).onchange = pdfControls);
   document.querySelectorAll('input[name=color-method]').forEach(r => r.onchange = pdfControls);
   [...paletteInputs, $('pdf-label-color')].forEach(input => input.oninput = pdfControls);
   $('pdf-reset-colors').onclick = () => {
@@ -967,7 +973,8 @@ tailwind.config = { theme: { extend: {
   };
   pdfControls();
   fetch('/api/sheets/setup').then(r => r.json()).then(d => {
-    pdf.ready = d.ready; pdf.ai = d.ai; pdf.clean = d.clean; $('pdf-setup').hidden = d.ready;
+    pdf.ready = d.ready; pdf.homr = !!d.homr; pdf.ai = d.ai;
+    if (!pdf.homr && pdf.ready) $('pdf-engine').value = 'audiveris';  // homr is the default only when installed pdf.clean = d.clean; $('pdf-setup').hidden = d.ready;
     $('pdf-clean-setup').hidden = d.clean; pdfControls();
   }).catch(() => showError($('pdf-error'), 'Could not check PDF recognition setup. Reload the page.'));
   document.querySelectorAll('input[name=naming]').forEach(r => r.onchange = () => {
@@ -1023,7 +1030,7 @@ tailwind.config = { theme: { extend: {
     if (pdf.source && !pdf.job && pdf.clean) runSheet('/api/sheets/clean', {}, 'Your clean PDF is ready');
   };
   $('pdf-play').onclick = () => {
-    if (pdf.source && !pdf.job && (pdf.ready || pdf.kind === 'musicxml')) runSheet('/api/sheets/play', {}, 'Opened in Practice Studio', result => {
+    if (pdf.source && !pdf.job && (engineReady() || pdf.kind === 'musicxml')) runSheet('/api/sheets/play', { engine: $('pdf-engine').value }, 'Opened in Practice Studio', result => {
       fillResult(result); show('studio');
     });
   };

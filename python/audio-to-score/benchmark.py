@@ -1,6 +1,6 @@
 """Score the app's sheet reading on a set of pieces, so every change has a before and after.
 
-Run: .venv/bin/python benchmark.py [FOLDER]   (default ~/Downloads/benchmark)
+Run: .venv/bin/python benchmark.py [FOLDER] [--homr]   (default ~/Downloads/benchmark; --homr: read with homr)
 
 FOLDER holds pairs "Name.pdf" + "Name.mid" (an exact MIDI of the same edition, e.g. from the
 Mutopia Project). Audiveris's readings are cached in FOLDER/.cache (first run: about a minute
@@ -16,7 +16,7 @@ from pathlib import Path
 import accuracy as A
 
 
-def run(folder):
+def run(folder, homr=False):
     folder = Path(folder).expanduser()
     rows = []
     for pdf in sorted(folder.glob("*.pdf")):
@@ -25,7 +25,8 @@ def run(folder):
             continue
         print(f"{pdf.stem} …", flush=True)
         try:
-            got, wrong = A.musicxml_bars(A.read_sheet(pdf, folder / ".cache" / pdf.stem))
+            read = A.read_sheet_homr if homr else A.read_sheet
+            got, wrong = A.musicxml_bars(read(pdf, folder / ".cache" / pdf.stem))
             pickup, _, _, r = A.best_pickup(midi, got, wrong)
             rows.append({"piece": pdf.stem, "notes": r["reference notes"], "placed": r["placed right"],
                          "pitches": r["pitches right (any rhythm)"], "read": r["notes read"],
@@ -62,10 +63,12 @@ def show(rows, previous=None):
 
 
 if __name__ == "__main__":
-    folder = Path(sys.argv[1] if len(sys.argv) > 1 else "~/Downloads/benchmark").expanduser()
-    results = folder / "results"
+    homr = "--homr" in sys.argv
+    args = [a for a in sys.argv[1:] if a != "--homr"]
+    folder = Path(args[0] if args else "~/Downloads/benchmark").expanduser()
+    results = folder / ("results-homr" if homr else "results")  # each engine compared with its own last run
     results.mkdir(parents=True, exist_ok=True)
     earlier = sorted(results.glob("*.json"))
-    rows = run(folder)
+    rows = run(folder, homr)
     (results / f"{time.strftime('%Y-%m-%d_%H%M%S')}.json").write_text(json.dumps(rows, indent=1))
     show(rows, json.loads(earlier[-1].read_text()) if earlier else None)
