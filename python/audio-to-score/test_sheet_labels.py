@@ -1069,6 +1069,32 @@ class SheetLabelsTests(unittest.TestCase):
         self.assertEqual(broken_bar_list(root), ([2, 3], 6))
         self.assertEqual(restore_dropped_bars(root), [], 'Nothing left to restore')
 
+    def test_notes_move_to_the_printed_clef(self):
+        """Audiveris read the left hand under a treble clef it imagined (it found no clef) and under a
+        plain bass clef (it missed the "8" above): notes move to the sheet's bass clef with an "8"
+        (Once upon a December), sharps from the key (D major) or the note's own accidental."""
+        from sheet_labels import clef_bars
+        grid = [(0, 0.1, 0.3, [(0.1, 0.5), (0.5, 0.9)]), (0, 0.4, 0.6, [(0.1, 0.5), (0.5, 0.9)])]
+        read = clef_bars([(0, 'F', 0, 0.05, 0.25), (0, 'G', 0, 0.05, 0.55)], grid)  # line 2 had no clef: treble
+        printed = clef_bars([(0, 'F', 1, 0.05, 0.25), (0, 'F', 1, 0.05, 0.55), (0, 'F', 0, 0.48, 0.55)], grid)
+        self.assertEqual(read, [(0, 2, 'F', 0), (2, 2, 'G', 0)])
+        self.assertEqual(printed, [(0, 2, 'F', 1), (2, 2, 'F', 1), (3, 2, 'F', 0)], 'A clef before a bar line: the next bar')
+        note = lambda step, octave, extra='': (f'<note><pitch><step>{step}</step><octave>{octave}</octave></pitch>'
+                                               f'<duration>1</duration>{extra}<staff>2</staff></note>')
+        root = ET.fromstring(
+            '<score-partwise><part id="P1"><measure number="1"><attributes><divisions>1</divisions>'
+            '<key><fifths>2</fifths></key><clef number="2"><sign>F</sign><line>4</line></clef></attributes>'
+            + note('B', 2) + '</measure><measure number="2">' + note('B', 2) + '</measure>'
+            '<measure number="3">' + note('D', 4) + note('B', 4) + note('D', 4, '<accidental>natural</accidental>') + '</measure>'
+            '<measure number="4">' + note('D', 4) + '</measure></part></score-partwise>')
+        self.assertEqual(piano.apply_clefs(root, read, printed), 6)
+        pitches = [(n.findtext('pitch/step'), n.findtext('pitch/octave'), n.findtext('pitch/alter'))
+                   for n in root.iter('note')]
+        self.assertEqual(pitches, [('B', '3', None), ('B', '3', None), ('F', '3', '1'), ('D', '4', None), ('F', '3', None),
+                                   ('F', '2', '1')], 'Bar 4: still read as treble, now a plain bass clef')
+        clef = root.find('part/measure/attributes/clef')
+        self.assertEqual((clef.findtext('sign'), clef.findtext('clef-octave-change')), ('F', '1'), 'The "8" is shown')
+
 
 if __name__ == '__main__':
     unittest.main()

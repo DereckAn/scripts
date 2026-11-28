@@ -112,6 +112,10 @@ What playback picks up from the sheet:
   notation software (MuseScore, Finale, Dorico draw the note as a SMuFL glyph with "= 80" as
   text). Each one sets the speed from the bar it sits over. Scans and LilyPond PDFs have no such
   text, so those start at ♩ = 120 (or at their tempo word).
+- **Clefs from the PDF** (Audiveris): clefs drawn as SMuFL glyphs are compared with the ones
+  Audiveris read the notes with. Where it missed a clef (it then reads the staff as treble) or
+  the "8" above one, the notes on that staff move to the printed clef, and the score shows it.
+  A bar Audiveris leaves out of its export comes back as a bar of rests, flagged as suspect.
 - **Tempo words from the PDF** ("Allegretto", "rit.", "cedere", "a tempo", "T°"), both reading
   engines: taken from the PDF's text layer and put on the bar they sit over. They replace
   Audiveris's own reading of them, whose OCR drops "T°" and turns "più lento" into "lento". "più
