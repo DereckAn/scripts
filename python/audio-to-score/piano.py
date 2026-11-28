@@ -38,7 +38,7 @@ from sheet_labels import (SheetError, SHEET_STAGES, NAMING, audiveris_command,
                           ai_model, clean_pdf, tracer_command, image_to_pdf, IMAGE_TYPES,
                           FONTS, FONT_CSS, rgb, contrast_color, recognition_copy, RECOGNITION_VERSION,
                           music_symbols, place_symbols, tuplet_marks, broken_bars, broken_bar_list, CLEARLY_FEWER,
-                          homr_command, homr_read)
+                          homr_command, homr_read, fix_zero_divisions, metronome_mark)
 
 # Recognized sheets often have odd chord/beam markup Verovio reports but engraves fine;
 # a real failure still raises in render().
@@ -952,20 +952,35 @@ def pick_reading(pdf, scores, folder):
     return readings[1] if broken[1] <= broken[0] - CLEARLY_FEWER else readings[0]
 
 
-def sheet_musicxml(mxl, xml, placed=()):
+def sheet_musicxml(mxl, xml, placed=(), opening_tempo=None):
     """Unpack Audiveris's compressed .mxl, repair what Verovio can't read and add tempo steps.
     (Rewriting it through music21 fails on recognized scores whose voices don't line up.)"""
     with zipfile.ZipFile(mxl) as archive:
         root = re.search(r'full-path="([^"]+)"', archive.read("META-INF/container.xml").decode())[1]
         score = ET.fromstring(archive.read(root))
+    fix_zero_divisions(score)  # first: every repair below divides by divisions
     fix_chord_beams(score)
     mark_symbols(score, placed)  # before duplets: symbols are placed at the recognized onsets
     apply_tuplets(score, placed)
     unmarked_triplets(score)  # before re-timing: the voices it fixes become trusted anchors
     retime_voices(score)  # after tuplets: their voices now fill the bar and can be trusted
+    set_opening_tempo(score, opening_tempo)
     tempo_from_words(score)
     ET.ElementTree(score).write(xml, encoding="UTF-8", xml_declaration=True)
     return xml
+
+
+def set_opening_tempo(root, bpm):
+    """A metronome mark read from the PDF ("♩ = 80") as an invisible <sound tempo> in bar 1, unless
+    the file already has one there; tempo_from_words then starts from it instead of 120."""
+    first = root.find("part/measure")
+    if not bpm or first is None or any(t.get("tempo") for t in first.iter("sound")):
+        return
+    direction = ET.Element("direction")
+    ET.SubElement(ET.SubElement(direction, "direction-type"), "words").text = ""
+    ET.SubElement(direction, "sound", tempo=str(bpm))
+    attributes = first.findall("attributes")
+    first.insert(list(first).index(attributes[-1]) + 1 if attributes else 0, direction)
 
 
 # Tempo words -> playback speed (♩ per minute; common metronome values, adjust to taste).
@@ -1512,6 +1527,7 @@ def play_sheet(req: SheetRequest):
             if not xml.is_file():
                 homr_read(path, folder, lambda detail: step(1, detail))
             score = ET.parse(xml).getroot()
+            set_opening_tempo(score, metronome_mark(path))
             tempo_from_words(score)
             ET.ElementTree(score).write(out / "score.musicxml", encoding="UTF-8", xml_declaration=True)
             return play_result(out / "score.musicxml", out, title, step)
@@ -1520,7 +1536,7 @@ def play_sheet(req: SheetRequest):
             raise SheetError("This sheet was recognized as several separate pieces. Upload one piece at a time.")
         books = sorted(scores[0].parent.glob("*.omr"))
         placed = place_symbols(music_symbols(path) + tuplet_marks(path), books[0]) if books else []
-        return play_result(sheet_musicxml(scores[0], out / "score.musicxml", placed), out, title, step)
+        return play_result(sheet_musicxml(scores[0], out / "score.musicxml", placed, metronome_mark(path)), out, title, step)
 
     return start_job(work, ["Reading the sheet", "Recognizing the music", "Engraving the score", "Making the audio"],
                      [0.03, 0.75, 0.07, 0.15], "Could not prepare this sheet for practice. Try a clearer PDF.")
