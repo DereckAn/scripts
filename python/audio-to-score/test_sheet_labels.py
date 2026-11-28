@@ -506,6 +506,58 @@ class SheetLabelsTests(unittest.TestCase):
         self.assertAlmostEqual(max(e for _, e in timed.values()) / 1000, midi.length, delta=0.02,
                                msg='Score highlighting stays in step with the held note')
 
+    def test_printed_pedal_marks_become_sustain_pedal(self):
+        """A MuseScore-style "Ped." line with an end hook, then "sim.": bars from the PDF's own lines
+        (no .omr, as for homr) -> pedal spans -> CC64 at the notes. No marks: no pedal."""
+        from fontTools.ttLib import TTFont
+        from sheet_labels import pdf_grid, pedal_marks, pedal_spans
+        import mido
+        folder = Path(tempfile.mkdtemp(dir=piano.WORK))
+        font = TTFont('web/fonts/league-spartan-bold.ttf')
+        for table in font['cmap'].tables:
+            if table.isUnicode():
+                table.cmap[0xE650] = 'P'
+        font.save(folder / 'music.ttf')
+        with pymupdf.open() as pdf:
+            page = pdf.new_page(width=400, height=300)
+            for top in (60, 140):  # a grand staff from x 20 to 380
+                for k in range(5):
+                    page.draw_line((20, top + 10 * k), (380, top + 10 * k))
+            for x in (20, 140, 260, 380):  # three bars
+                page.draw_line((x, 60), (x, 180))
+            for x in (40, 90, 160, 200, 280, 320):  # stems: each bar's notes
+                page.draw_line((x, 100), (x, 130))
+            page.insert_text((40, 215), '', fontfile=str(folder / 'music.ttf'), fontname='M', fontsize=12)
+            hook = page.new_shape()  # the line runs on from "Ped." and turns up at x 100
+            hook.draw_line((52, 212), (100, 212))
+            hook.draw_line((100, 212), (100, 206))
+            hook.finish(closePath=False)
+            hook.commit()
+            page.insert_text((150, 215), 'sim.', fontsize=10)
+            pdf.save(folder / 'sheet.pdf')
+        grid = pdf_grid(folder / 'sheet.pdf')
+        self.assertEqual([len(s[3]) for s in grid], [3], 'One system, three bars; stems are not bar lines')
+        spans = pedal_spans(pedal_marks(folder / 'sheet.pdf'), grid)
+        self.assertEqual([(round(a, 2), round(b, 2)) for a, b in spans], [(0, 0.6), (1, 2), (2, 3)],
+                         'Down at the first note, up at the hook, then a change at every bar')
+        note = '<note><pitch><step>C</step><octave>3</octave></pitch><duration>1</duration><type>quarter</type></note>'
+        measure = lambda n: (f'<measure number="{n}">' + ('<attributes><divisions>1</divisions><time><beats>4</beats>'
+                             '<beat-type>4</beat-type></time><clef><sign>F</sign><line>4</line></clef></attributes>'
+                             if n == 1 else '') + note * 4 + '</measure>')
+        (folder / 'score.musicxml').write_text(
+            '<score-partwise version="3.1"><part-list><score-part id="P1"><part-name>P</part-name></score-part>'
+            '</part-list><part id="P1">' + ''.join(measure(n) for n in (1, 2, 3)) + '</part></score-partwise>')
+        for pedals, expected in [(spans, [(0, 127), (3, 0), (4, 127), (8, 0), (8, 127), (12, 0)]), ((), [])]:
+            piano.render(folder / 'score.musicxml', folder / 'score.pdf', folder / 'score.mid', pedals=pedals)
+            midi, pedal = mido.MidiFile(str(folder / 'score.mid')), []
+            for track in midi.tracks:
+                tick = 0
+                for msg in track:
+                    tick += msg.time
+                    if msg.type == 'control_change' and msg.control == 64:
+                        pedal.append((round(tick / midi.ticks_per_beat), msg.value))
+            self.assertEqual(pedal, expected, 'Beats: up on the note after the hook, then lift-and-press per bar')
+
     def test_tuplet_marks_fix_duplets_and_sixes(self):
         """9/8: a "2" over two eighths (two in the time of three) that Audiveris read as plain eighths."""
         from sheet_labels import tuplet_marks

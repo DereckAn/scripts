@@ -108,6 +108,15 @@ What playback picks up from the sheet:
   to the MIDI tempo and the score's note/bar times are shifted to match, so highlighting,
   waterfall and audio stay in step. Scans and PDFs drawn only as shapes have no font
   glyphs, so these symbols aren't found there.
+- **Sustain pedal** (both reading engines): read from the same text layer. SMuFL "Ped." and
+  "*" glyphs, the bracket line a "Ped." starts (each notch is a pedal change, the end hook
+  lifts it), and "sim." under the music (a change at every bar line until the next "Ped.").
+  Marks go on bars from Audiveris's measure grid, or for homr from the PDF's own staff and
+  bar lines. Within a bar they snap to the notes in order: down at the note, up on the
+  note after the hook. The pedal is written into the MIDI only (CC64, both hands), so the
+  engraved score doesn't show it. Limits: scans and shape-only PDFs give no pedal; a line
+  that reaches the end of a system counts as continuing, so the pedal stays down until the
+  next mark; older Finale (Maestro) pedal glyphs and filled-rectangle bar lines aren't read.
 - Not yet: metronome marks like "♩ = 50" (the note symbol can't be read as text).
 
 Text reading needs Tesseract's English data in Audiveris's folder (one time, 23 MB):
