@@ -29,6 +29,17 @@ class RecordingSyncTests(unittest.TestCase):
             self.assertEqual([round(t, 2) for _, t, _ in pins], [1.0, 3.0, 5.0, 7.0])
             self.assertEqual([found for _, _, found in pins], [3, 3, 3, 3], "Every chord found struck together")
 
+    def test_convert_and_add_recording_share_one_model(self):
+        """The ByteDance model is built once however often it's asked for, and recording_sync no
+        longer imports piano (whose global was a second copy under `python piano.py`)."""
+        from unittest import mock
+        import transcription
+        built = []
+        with mock.patch("piano_transcription_inference.PianoTranscription", lambda **k: built.append(k) or object()), \
+                mock.patch.object(transcription, "_model", None):
+            self.assertIs(transcription.bytedance(), transcription.bytedance())
+        self.assertEqual(len(built), 1)
+        self.assertNotIn("import piano", Path("recording_sync.py").read_text())
     def test_long_inputs_align_on_capped_frames(self):
         """A long recording would make huge alignment matrices: the frames are capped (here to 40 for
         ~9 s, as 3000 caps a 20-minute piece), and the chord search still pins every bar exactly."""

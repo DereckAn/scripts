@@ -25,12 +25,10 @@ def recording_notes(audio, cache=None):
     if cache and Path(cache).is_file():
         return [tuple(n) for n in json.loads(Path(cache).read_text())]
     import librosa
-    import torch
-    from piano_transcription_inference import PianoTranscription, sample_rate
-    import piano
+    from piano_transcription_inference import sample_rate
+    from transcription import bytedance
     y, _ = librosa.load(str(audio), sr=sample_rate, mono=True)
-    piano.MODEL = piano.MODEL or PianoTranscription(device=torch.device("cpu"))
-    result = piano.MODEL.transcribe(y, None)
+    result = bytedance().transcribe(y, None)
     notes = [(round(float(e["onset_time"]), 3), round(float(e["offset_time"]), 3), int(e["midi_note"]))
              for e in result["est_note_events"]]
     if cache:
