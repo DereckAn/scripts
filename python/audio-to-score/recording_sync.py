@@ -15,6 +15,7 @@ from pathlib import Path
 import numpy as np
 
 FS = 20  # alignment frames per second
+MAX_FRAMES = 3000  # per input: DTW keeps two frames x frames matrices (~70 MB each at 3000)
 TOGETHER = 0.08  # seconds: notes struck this close count as one chord
 SEARCH = 1.2  # seconds around the rough guess to look for a bar's first chord
 
@@ -24,12 +25,10 @@ def recording_notes(audio, cache=None):
     if cache and Path(cache).is_file():
         return [tuple(n) for n in json.loads(Path(cache).read_text())]
     import librosa
-    import torch
-    from piano_transcription_inference import PianoTranscription, sample_rate
-    import piano
+    from piano_transcription_inference import sample_rate
+    from transcription import bytedance
     y, _ = librosa.load(str(audio), sr=sample_rate, mono=True)
-    piano.MODEL = piano.MODEL or PianoTranscription(device=torch.device("cpu"))
-    result = piano.MODEL.transcribe(y, None)
+    result = bytedance().transcribe(y, None)
     notes = [(round(float(e["onset_time"]), 3), round(float(e["offset_time"]), 3), int(e["midi_note"]))
              for e in result["est_note_events"]]
     if cache:
@@ -37,8 +36,8 @@ def recording_notes(audio, cache=None):
     return notes
 
 
-def _chroma(pm):
-    c = pm.get_chroma(fs=FS) + 1e-3  # silence stays comparable
+def _chroma(pm, fs):
+    c = pm.get_chroma(fs=fs) + 1e-3  # silence stays comparable
     return c / np.linalg.norm(c, axis=0, keepdims=True)
 
 
@@ -54,7 +53,9 @@ def bar_pins(score_midi, bar_secs, notes):
     track = pretty_midi.Instrument(0)
     track.notes = [pretty_midi.Note(80, p, a, max(b, a + 0.05)) for a, b, p in notes]
     played.instruments.append(track)
-    X, R = _chroma(score), _chroma(played)
+    # a long piece gets fewer frames per second: a rougher guess, which the chord search below refines
+    fs = min(FS, MAX_FRAMES / max(score.get_end_time(), played.get_end_time(), 1))
+    X, R = _chroma(score, fs), _chroma(played, fs)
     _, path = librosa.sequence.dtw(X=X, Y=R, metric="cosine")
     score_to_rec = {}
     for i, j in path[::-1]:
@@ -68,7 +69,7 @@ def bar_pins(score_midi, bar_secs, notes):
             continue
         sec = inside[0]
         chord = {p for t, p in struck if abs(t - sec) < 0.02}
-        guess = float(np.median(score_to_rec[min(int(round(sec * FS)), X.shape[1] - 1)])) / FS
+        guess = float(np.median(score_to_rec[min(int(round(sec * fs)), X.shape[1] - 1)])) / fs
         best = None  # most of the chord struck together, nearest the guess
         for t in onsets[(np.abs(onsets - guess) < SEARCH) & np.isin(pitches, list(chord))]:
             together = len(set(pitches[(np.abs(onsets - t) < TOGETHER) & np.isin(pitches, list(chord))]))
