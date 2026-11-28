@@ -29,6 +29,18 @@ class RecordingSyncTests(unittest.TestCase):
             self.assertEqual([round(t, 2) for _, t, _ in pins], [1.0, 3.0, 5.0, 7.0])
             self.assertEqual([found for _, _, found in pins], [3, 3, 3, 3], "Every chord found struck together")
 
+    def test_convert_and_add_recording_share_one_model(self):
+        """The ByteDance model is built once however often it's asked for, and recording_sync no
+        longer imports piano (whose global was a second copy under `python piano.py`)."""
+        from unittest import mock
+        import transcription
+        built = []
+        with mock.patch("piano_transcription_inference.PianoTranscription", lambda **k: built.append(k) or object()), \
+                mock.patch.object(transcription, "_model", None):
+            self.assertIs(transcription.bytedance(), transcription.bytedance())
+        self.assertEqual(len(built), 1)
+        self.assertNotIn("import piano", Path("recording_sync.py").read_text())
+
     def test_timing_map_keeps_confirmed_and_plausible_pins(self):
         pins = [(0, 1.0, 3), (1, 3.0, 2), (2, 5.2, 0), (3, 12.0, 0), (4, 9.0, 3), (5, 8.0, 2)]
         # (2, 5.2) is a plausible guess (5.0 expected); (3, 12.0) a wild one (7.0 expected);

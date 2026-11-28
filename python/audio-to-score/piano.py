@@ -22,10 +22,9 @@ import librosa
 import numpy as np
 import mido
 import pretty_midi
-import torch
 import verovio
 from music21 import chord, clef, expressions, instrument, key, layout, metadata, meter, note, stream, tempo
-from piano_transcription_inference import PianoTranscription, sample_rate
+from piano_transcription_inference import sample_rate
 from beat_this.inference import File2Beats
 from fastapi import FastAPI, Form, UploadFile
 from fastapi.concurrency import run_in_threadpool
@@ -34,6 +33,7 @@ from fastapi.staticfiles import StaticFiles
 from playwright.sync_api import sync_playwright
 from pydantic import BaseModel
 import uvicorn
+from transcription import bytedance
 from sheet_labels import (SheetError, SHEET_STAGES, NAMING, audiveris_command,
                           pdf_info, recognize, note_positions, annotate_pdf, pdf_previews, validate_style,
                           ai_model, clean_pdf, tracer_command, image_to_pdf, IMAGE_TYPES,
@@ -44,7 +44,6 @@ from sheet_labels import (SheetError, SHEET_STAGES, NAMING, audiveris_command,
 # Recognized sheets often have odd chord/beam markup Verovio reports but engraves fine;
 # a real failure still raises in render().
 verovio.enableLog(verovio.LOG_OFF)
-MODEL = None  # loaded on first ByteDance run
 BEATS = None  # beat_this tracker, loaded on first run
 SOUNDFONT = str(Path(__file__).parent / "soundfonts" / "GeneralUser-GS.sf2")
 WORK = (Path(tempfile.gettempdir()) / "piano-to-score").resolve()  # results live here; the web server may serve only this folder
@@ -579,9 +578,7 @@ def transcribe(source, engine="ByteDance", start=0.0, end=None, title=None, prog
     if engine == "Transkun":
         events, pedals = transkun(audio, raw_midi)
     else:
-        global MODEL
-        MODEL = MODEL or PianoTranscription(device=torch.device("cpu"))
-        result = MODEL.transcribe(y, str(raw_midi))
+        result = bytedance().transcribe(y, str(raw_midi))
         events = result["est_note_events"]
         pedals = [(p["onset_time"], p["offset_time"]) for p in result["est_pedal_events"]]
     if not len(events):
