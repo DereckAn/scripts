@@ -108,6 +108,10 @@ What playback picks up from the sheet:
   to the MIDI tempo and the score's note/bar times are shifted to match, so highlighting,
   waterfall and audio stay in step. Scans and PDFs drawn only as shapes have no font
   glyphs, so these symbols aren't found there.
+- **Metronome marks** like "♩ = 80": the opening mark sets the starting speed when the PDF was
+  exported from notation software (MuseScore, Finale, Dorico draw the note as a SMuFL glyph with
+  "= 80" as text). Scans and LilyPond PDFs have no such text, so those start at ♩ = 120;
+  later metronome changes are not read yet.
 - **Sustain pedal** (both reading engines): read from the same text layer. SMuFL "Ped." and
   "*" glyphs, the bracket line a "Ped." starts (each notch is a pedal change, the end hook
   lifts it), and "sim." under the music (a change at every bar line until the next "Ped.").
@@ -117,7 +121,6 @@ What playback picks up from the sheet:
   engraved score doesn't show it. Limits: scans and shape-only PDFs give no pedal; a line
   that reaches the end of a system counts as continuing, so the pedal stays down until the
   next mark; older Finale (Maestro) pedal glyphs and filled-rectangle bar lines aren't read.
-- Not yet: metronome marks like "♩ = 50" (the note symbol can't be read as text).
 
 Text reading needs Tesseract's English data in Audiveris's folder (one time, 23 MB):
 

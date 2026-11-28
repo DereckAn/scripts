@@ -394,6 +394,7 @@ def broken_bar_list(mxl):
             root = ET.parse(mxl).getroot()
     except (zipfile.BadZipFile, KeyError, TypeError, ET.ParseError, OSError):
         return [], 0
+    fix_zero_divisions(root)
     broken, total = set(), 0
     for part in root.findall("part"):
         measures, divisions, meter = part.findall("measure"), 1, None
@@ -408,6 +409,42 @@ def broken_bar_list(mxl):
             if length and (length > meter + 1e-6 or (length < meter - 1e-6 and 0 < index < len(measures) - 1)):
                 broken.add(index)
     return sorted(broken), total
+
+
+NOTE_QUARTERS = {"whole": 4, "half": 2, "quarter": 1, "eighth": 0.5, "16th": 0.25, "32nd": 0.125, "64th": 0.0625}
+
+
+def fix_zero_divisions(root):
+    """Audiveris can write <divisions>0</divisions> for a bar it couldn't time (Una Mattina's last bar,
+    alone on its page: a whole note under a fermata), which no reader can divide by. Give the bar
+    the previous bar's divisions and time its notes from their written types. Returns bars fixed."""
+    # ponytail: tuplets in such a bar keep plain values; none seen so far
+    fixed = 0
+    for part in root.findall("part"):
+        divisions = 1
+        for measure in part.findall("measure"):
+            element = measure.find("attributes/divisions")
+            if element is None or int(element.text or 0) > 0:
+                divisions = int(element.text) if element is not None else divisions
+                continue
+            element.text, ratio, untyped = str(divisions), None, []
+            for note in measure.findall("note"):
+                duration, kind = note.find("duration"), note.findtext("type")
+                if duration is None:
+                    continue
+                if kind not in NOTE_QUARTERS:  # e.g. a whole-bar rest: scaled like the rest of the bar
+                    untyped.append(duration)
+                    continue
+                dots = len(note.findall("dot"))
+                new = round(NOTE_QUARTERS[kind] * (2 - 0.5 ** dots) * divisions)
+                ratio = ratio or (new / int(duration.text) if int(duration.text) else None)
+                duration.text = str(new)
+            moves = [m.find("duration") for m in measure.findall("backup") + measure.findall("forward")]
+            for duration in untyped + [m for m in moves if m is not None]:
+                if ratio:
+                    duration.text = str(round(int(duration.text) * ratio))
+            fixed += 1
+    return fixed
 
 
 def bar_length(measure, divisions):
@@ -651,6 +688,33 @@ def tuplet_marks(pdf_path):
                             x0, y0, x1, y1 = span["bbox"]
                             found.append((page.number, "tuplet" + text, (x0 + x1) / 2 / W, y0 / H, y1 / H))
     return found
+
+
+# SMuFL metronome-mark notes (U+ECA2...) -> their length in quarters; U+ECB7 is the augmentation dot.
+METRONOME_NOTES = {"": 4, "": 2, "": 2, "": 1, "": 1, "": 0.5, "": 0.5,
+                   "": 0.25, "": 0.25}
+
+
+def metronome_mark(pdf_path):
+    """The opening metronome mark ("♩ = 80") as quarter notes per minute, read from the PDF's text
+    layer: notation software draws the note as a SMuFL glyph and "= 80" as text right after it.
+    None for scans or when there is no mark. Only the first mark on page 1 (the opening tempo)."""
+    # ponytail: later tempo changes ("♩ = 60" mid-piece) are ignored; place them with place_symbols if needed
+    with pymupdf.open(pdf_path) as pdf:
+        if not len(pdf):
+            return None
+        spans = [s for b in pdf[0].get_text("dict")["blocks"] for l in b.get("lines", []) for s in l["spans"]]
+    for k, span in enumerate(spans):
+        glyph = span["text"].strip()
+        note = METRONOME_NOTES.get(glyph[:1])
+        if note is None:
+            continue
+        rest = "".join(s["text"] for s in spans[k + 1:k + 3] if abs(s["bbox"][1] - span["bbox"][1]) < 15)
+        dots = (glyph[1:] + rest).count("")
+        number = re.match(r"\s*(?:\s*)*=\s*(\d{2,3})\b", glyph[1:] + rest)
+        if number:
+            return round(int(number[1]) * note * (2 - 0.5 ** dots))
+    return None
 
 
 def place_symbols(symbols, book):
