@@ -9,6 +9,7 @@ from fractions import Fraction
 import subprocess
 import sys
 import tempfile
+import wave
 import threading
 import time
 import traceback
@@ -626,11 +627,11 @@ def engrave_and_voice(xml, out, progress, stage):
     progress(stage, f"{len(pages)} page{'s' * (len(pages) != 1)}", preview=pages[0])
     progress(stage + 1)
     mp3 = out / "score_piano.mp3"
-    synth(midi, mp3)
-    hand_audio, waterfall = {}, []
-    for hand, path in split_hands(midi, out).items():
+    synth((midi, mp3))
+    hand_audio, waterfall, hands = {}, [], split_hands(midi, out)
+    synth(*((path, out / f"score_{hand}.mp3") for hand, path in hands.items()))  # one length: Studio's clock is the right hand
+    for hand, path in hands.items():
         hand_audio[hand] = out / f"score_{hand}.mp3"
-        synth(path, hand_audio[hand])
         waterfall += [[round(n.start, 3), round(n.end, 3), n.pitch, hand[0]]
                       for inst in pretty_midi.PrettyMIDI(str(path)).instruments for n in inst.notes]
     progress(stage + 1, f"{fmt_time(max((e for _, e in notes.values()), default=0) / 1000)} of score audio")
@@ -641,14 +642,17 @@ def engrave_and_voice(xml, out, progress, stage):
             "downloads": [("PDF", pdf), ("MusicXML", xml), ("Two-hand MIDI", midi), ("Score audio (MP3)", mp3)]}
 
 
-def synth(midi, mp3):
-    """MIDI -> MP3 with the piano soundfont."""
-    wav = mp3.with_suffix(".wav")
-    subprocess.run(["fluidsynth", "-ni", "-q", "-g", "0.8", "-r", "44100", "-F", str(wav), SOUNDFONT, str(midi)],
-                   check=True, capture_output=True, timeout=600)
-    subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-y", "-i", str(wav), "-q:a", "3", str(mp3)],
-                   check=True, capture_output=True, timeout=600)
-    wav.unlink()
+def synth(*pairs):
+    """(MIDI, MP3) pairs -> MP3s with the piano soundfont, each padded with silence to the longest."""
+    wavs = [mp3.with_suffix(".wav") for _, mp3 in pairs]
+    for (midi, _), wav in zip(pairs, wavs):
+        subprocess.run(["fluidsynth", "-ni", "-q", "-g", "0.8", "-r", "44100", "-F", str(wav), SOUNDFONT, str(midi)],
+                       check=True, capture_output=True, timeout=600)
+    seconds = max(wave.open(str(wav)).getnframes() / 44100 for wav in wavs)
+    for (_, mp3), wav in zip(pairs, wavs):
+        subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-y", "-i", str(wav), "-af", f"apad=whole_dur={seconds}",
+                        "-q:a", "3", str(mp3)], check=True, capture_output=True, timeout=600)
+        wav.unlink()
 
 
 def split_hands(midi, out):
@@ -828,7 +832,7 @@ def midi_musicxml(midi, target, title, facts=None):
             signature.activeSite.replace(signature, copy.deepcopy(opening))
         if facts.get("bpm"):
             mark = part.recurse().getElementsByClass(tempo.MetronomeMark).first()
-            if mark is not None and mark.offset == 0:
+            if mark is not None and mark.getOffsetInHierarchy(part) == 0:  # not a later mark at its bar's start
                 mark.activeSite.remove(mark)
             part.getElementsByClass(stream.Measure).first().insert(0, tempo.MetronomeMark(number=facts["bpm"]))
     score.write("musicxml", fp=target)
