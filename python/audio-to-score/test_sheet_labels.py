@@ -834,13 +834,106 @@ class SheetLabelsTests(unittest.TestCase):
                                  f'</attributes>{sound}<note><pitch><step>C</step><octave>4</octave></pitch>'
                                  '<duration>4</duration></note></measure></part></score-partwise>')
         root = score()
-        piano.set_opening_tempo(root, 80)
+        piano.set_tempos(root, [(0, 80)])
         self.assertEqual([t.get('tempo') for t in root.iter('sound')], ['80'])
         self.assertEqual(piano.tempo_from_words(root), [])  # a number in the file: no word-based steps
         root = score('<direction><direction-type><words/></direction-type><sound tempo="66"/></direction>')
-        piano.set_opening_tempo(root, 80)
+        piano.set_tempos(root, [(0, 80)])
         self.assertEqual([t.get('tempo') for t in root.iter('sound')], ['66'])
 
+    def test_later_tempo_marks_are_played_at_their_bars(self):
+        """"♩ = 80" over bar 1, "rit." over bar 2 and "♩ = 60" over bar 3 of a one-line PDF -> the bars'
+        tempos: 80, slowing (rit.), then 60."""
+        from fontTools.ttLib import TTFont
+        from sheet_labels import pdf_grid, tempo_marks, tempo_bars
+        folder = Path(tempfile.mkdtemp(dir=piano.WORK))
+        font = TTFont('web/fonts/league-spartan-bold.ttf')
+        for table in font['cmap'].tables:
+            if table.isUnicode():
+                table.cmap[0xECA5] = 'Q'  # SMuFL quarter note for metronome marks
+        font.save(folder / 'music.ttf')
+        with pymupdf.open() as pdf:
+            page = pdf.new_page(width=400, height=300)
+            for top in (60, 140):
+                for k in range(5):
+                    page.draw_line((20, top + 10 * k), (380, top + 10 * k))
+            for x in (20, 140, 260, 380):  # LilyPond-style bar lines: thin filled boxes, one piece per staff and gap
+                for top, bottom in ((60, 100), (100, 140), (140, 180)):
+                    page.draw_rect(pymupdf.Rect(x - 0.4, top, x + 0.4, bottom), color=None, fill=(0, 0, 0))
+            for x in (40, 90, 160, 200, 280, 320):
+                page.draw_line((x, 100), (x, 130))
+            for x, bpm in ((30, 80), (270, 60)):
+                page.insert_text((x, 45), '\uECA5', fontfile=str(folder / 'music.ttf'), fontname='M', fontsize=12)
+                page.insert_text((x + 12, 45), f' = {bpm}', fontsize=10)
+            page.insert_text((150, 45), 'rit.', fontsize=10)
+            page.insert_text((150, 290), 'Mutopia Project, ritornello edition', fontsize=8)  # long: not a mark
+            pdf.save(folder / 'sheet.pdf')
+        path = folder / 'sheet.pdf'
+        self.assertEqual(tempo_bars(tempo_marks(path), pdf_grid(path)), [(0, 80), (1, 'rit.'), (2, 60)])
+        self.assertEqual(piano.sheet_tempos(path, []), [(0, 80)], 'No grid: the opening mark still counts')
+        note = '<note><pitch><step>C</step><octave>4</octave></pitch><duration>4</duration></note>'
+        root = ET.fromstring('<score-partwise><part id="P1">' + ''.join(
+            f'<measure number="{n}">' + ('<attributes><divisions>1</divisions></attributes>' if n == 1 else '') + note + '</measure>'
+            for n in range(1, 5)) + '</part></score-partwise>')
+        piano.set_tempos(root, piano.sheet_tempos(path, pdf_grid(path)))
+        self.assertEqual(piano.tempo_from_words(root), [(1, 74)], 'rit. slows from 80 in bar 2, then 60 is printed')
+        self.assertEqual([t.get('tempo') for t in root.iter('sound')], ['80', '74', '60'])
+
+    def test_bar_lines_in_pieces_join_per_system(self):
+        """Bar lines drawn one piece per staff, at almost the same x in two systems (MuseScore): each
+        system's pieces join into its own bar line, not onto the other system's."""
+        from sheet_labels import pdf_grid
+        folder = Path(tempfile.mkdtemp(dir=piano.WORK))
+        with pymupdf.open() as pdf:
+            page = pdf.new_page(width=400, height=400)
+            for top, nudge in ((60, 0.1), (220, 0)):  # one lower-system line sits 0.1 left of the upper one
+                for staff in (top, top + 80):
+                    for k in range(5):
+                        page.draw_line((20, staff + 10 * k), (380, staff + 10 * k))
+                for x in (20, 140, 260, 380):
+                    x += nudge if x == 140 else 0
+                    page.draw_line((x, top), (x, top + 80))  # broken at the lower staff's top line
+                    page.draw_line((x, top + 80), (x, top + 120))
+            pdf.save(folder / 'sheet.pdf')
+        self.assertEqual([len(s[3]) for s in pdf_grid(folder / 'sheet.pdf')], [3, 3])
+
+    def test_cedere_long_rall_and_t_degree_are_tempo_words(self):
+        """MuseScore arrangers write "cedere........" (slow down), "rall." with a long dotted tail and "T°"
+        (back to tempo): all are read from the PDF and played, and T° restores the speed."""
+        from sheet_labels import tempo_marks
+        folder = Path(tempfile.mkdtemp(dir=piano.WORK))
+        words = ['cedere' + '.' * 40, 'T°', 'rall' + '.' * 60, 'T°']
+        with pymupdf.open() as pdf:
+            page = pdf.new_page(width=600, height=300)
+            for k, w in enumerate(words):
+                page.insert_text((20, 40 + 30 * k), w, fontsize=10)
+            pdf.save(folder / 'sheet.pdf')
+        self.assertEqual([v for _, v, _, _ in tempo_marks(folder / 'sheet.pdf')], words)
+        note = '<note><pitch><step>C</step><octave>4</octave></pitch><duration>4</duration></note>'
+        marks = {1: '<sound tempo="100"/>', 2: f'<words>{words[0]}</words>', 4: '<words>T°</words>',
+                 5: f'<words>{words[2]}</words>', 7: '<words>T°</words>'}
+        direction = lambda m: f'<direction><direction-type>{m}</direction-type></direction>' if 'words' in m else f'<direction>{m}</direction>'
+        root = ET.fromstring('<score-partwise><part id="P1">' + ''.join(
+            f'<measure number="{n}">' + ('<attributes><divisions>1</divisions></attributes>' if n == 1 else '')
+            + (direction(marks[n]) if n in marks else '') + note + '</measure>' for n in range(1, 9)) + '</part></score-partwise>')
+        self.assertEqual(piano.tempo_from_words(root), [(1, 92), (2, 85), (3, 100), (4, 92), (5, 85), (6, 100)],
+                         'cedere and rall. slow down from 100, T° brings it back each time')
+
+    def test_piu_lento_slows_a_step_and_pdf_words_replace_ocr(self):
+        """"più lento" is a step slower than the current tempo, not Lento (56); "meno" turns it around.
+        Words read from the PDF replace the reader's OCR guesses, which lost "T°" and read "lento"."""
+        note = '<note><pitch><step>C</step><octave>4</octave></pitch><duration>3</duration></note>'
+        def score(words):
+            return ET.fromstring('<score-partwise><part id="P1">' + ''.join(
+                f'<measure number="{n}">' + ('<attributes><divisions>1</divisions></attributes>'
+                                             '<direction><sound tempo="150"/></direction>' if n == 1 else '')
+                + (f'<direction><direction-type><words>{words[n]}</words></direction-type></direction>' if n in words else '')
+                + note + '</measure>' for n in range(1, 5)) + '</part></score-partwise>')
+        self.assertEqual(piano.tempo_from_words(score({2: 'più lento', 3: 'meno lento'})), [(1, 128), (2, 147)])
+        self.assertEqual(piano.tempo_from_words(score({2: 'poco più allegro'})), [(1, 172)], 'Faster, from 150')
+        root = score({2: 'lento'})  # Audiveris's reading of "più lento"
+        piano.set_tempos(root, [(1, 'più lento'), (2, 'T°')])
+        self.assertEqual(piano.tempo_from_words(root), [(1, 128), (2, 128)], 'T° keeps the new più lento tempo')
     def test_rejected_uploads_and_old_results_are_deleted(self):
         """An invalid WAV or PDF upload is refused and leaves nothing behind; folders older than
         KEEP_DAYS are swept, newer ones stay."""

@@ -108,10 +108,15 @@ What playback picks up from the sheet:
   to the MIDI tempo and the score's note/bar times are shifted to match, so highlighting,
   waterfall and audio stay in step. Scans and PDFs drawn only as shapes have no font
   glyphs, so these symbols aren't found there.
-- **Metronome marks** like "♩ = 80": the opening mark sets the starting speed when the PDF was
-  exported from notation software (MuseScore, Finale, Dorico draw the note as a SMuFL glyph with
-  "= 80" as text). Scans and LilyPond PDFs have no such text, so those start at ♩ = 120;
-  later metronome changes are not read yet.
+- **Metronome marks** like "♩ = 80", anywhere in the piece, when the PDF was exported from
+  notation software (MuseScore, Finale, Dorico draw the note as a SMuFL glyph with "= 80" as
+  text). Each one sets the speed from the bar it sits over. Scans and LilyPond PDFs have no such
+  text, so those start at ♩ = 120 (or at their tempo word).
+- **Tempo words from the PDF** ("Allegretto", "rit.", "cedere", "a tempo", "T°"), both reading
+  engines: taken from the PDF's text layer and put on the bar they sit over. They replace
+  Audiveris's own reading of them, whose OCR drops "T°" and turns "più lento" into "lento". "più
+  lento" / "più allegro" go a step slower or faster than the current tempo (×0.85 / ×1.15);
+  "meno" turns that around. A mid-bar "rit." starts at its bar.
 - **Sustain pedal** (both reading engines): read from the same text layer. SMuFL "Ped." and
   "*" glyphs, the bracket line a "Ped." starts (each notch is a pedal change, the end hook
   lifts it), and "sim." under the music (a change at every bar line until the next "Ped.").
@@ -120,7 +125,7 @@ What playback picks up from the sheet:
   note after the hook. They're written into the score as pedal marks, so the engraved score
   shows "Ped." and its brackets, and both hands play with the pedal. Limits: scans and shape-only PDFs give no pedal; a line
   that reaches the end of a system counts as continuing, so the pedal stays down until the
-  next mark; older Finale (Maestro) pedal glyphs and filled-rectangle bar lines aren't read.
+  next mark; older Finale (Maestro) pedal glyphs aren't read.
 
 Text reading needs Tesseract's English data in Audiveris's folder (one time, 23 MB):
 
