@@ -406,7 +406,8 @@ def broken_bar_list(mxl):
                 continue
             length = bar_length(measure, divisions)
             total += 1
-            if length and (length > meter + 1e-6 or (length < meter - 1e-6 and 0 < index < len(measures) - 1)):
+            if (length and (length > meter + 1e-6 or (length < meter - 1e-6 and 0 < index < len(measures) - 1))
+                    or measure.get("id", "").startswith("unread-")):  # restore_dropped_bars: its notes are lost
                 broken.add(index)
     return sorted(broken), total
 
@@ -445,6 +446,42 @@ def fix_zero_divisions(root):
                     duration.text = str(round(int(duration.text) * ratio))
             fixed += 1
     return fixed
+
+
+def restore_dropped_bars(root):
+    """Audiveris leaves a measure out of its export when it can't time its notes (its exporter
+    crashes on it: Once upon a December's bars 74, 80 and 116, a voice of 16ths with no rest
+    before it), so every bar after it lands one bar early. Its measure numbers skip there: put a
+    bar of rests back for each missing number, marked id="unread-N" so it's flagged as broken.
+    Returns the numbers restored."""
+    # ponytail: the bar's notes are lost; rebuilding them from the .omr book needs its clefs, keys and slots
+    restored = []
+    for part in root.findall("part"):
+        divisions, meter, staves, previous = 1, None, 1, None
+        for measure in part.findall("measure"):
+            divisions = int(measure.findtext("attributes/divisions") or divisions)
+            staves = int(measure.findtext("attributes/staves") or staves)
+            if measure.find("attributes/time/beats") is not None:
+                meter = Fraction(int(measure.findtext("attributes/time/beats")) * 4, int(measure.findtext("attributes/time/beat-type")))
+            number = int(measure.get("number")) if (measure.get("number") or "").isdigit() else None
+            if number and previous and meter and number > previous + 1:
+                at = list(part).index(measure)
+                for missing in range(previous + 1, number):
+                    bar = ET.Element("measure", number=str(missing), id=f"unread-{missing}")
+                    length = str(int(meter * divisions))
+                    for staff in range(1, staves + 1):
+                        if staff > 1:
+                            ET.SubElement(ET.SubElement(bar, "backup"), "duration").text = length
+                        note = ET.SubElement(bar, "note")
+                        ET.SubElement(note, "rest", measure="yes")
+                        ET.SubElement(note, "duration").text = length
+                        ET.SubElement(note, "voice").text = str(1 + 4 * (staff - 1))
+                        ET.SubElement(note, "staff").text = str(staff)
+                    part.insert(at, bar)
+                    at += 1
+                    restored.append(missing)
+            previous = number or previous
+    return restored
 
 
 def bar_length(measure, divisions):
