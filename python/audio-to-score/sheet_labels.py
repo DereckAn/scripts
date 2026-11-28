@@ -899,12 +899,17 @@ def pdf_grid(pdf_path):
                         flat.setdefault((round(min(a.x, b.x)), round(max(a.x, b.x))), []).append(a.y)
                     elif abs(a.x - b.x) < 0.5:
                         upright.append((a.x, min(a.y, b.y), max(a.y, b.y)))
-            joined = []  # a bar line drawn in pieces, end to end; the pieces stay too (a stem may touch a bar line)
-            for x, top, bottom in sorted(upright, key=lambda u: (round(u[0], 1), u[1])):
-                if joined and abs(joined[-1][0] - x) < 0.3 and top <= joined[-1][2] + 1:
-                    joined[-1] = (joined[-1][0], joined[-1][1], max(bottom, joined[-1][2]))
-                else:
-                    joined.append((x, top, bottom))
+            joined, column = [], []  # a bar line drawn in pieces, end to end; the pieces stay too (a stem may touch a bar line)
+            for u in sorted(upright) + [(float("inf"), 0, 0)]:  # columns of pieces at one x, then top to bottom
+                if column and u[0] - column[-1][0] >= 0.3:
+                    start = len(joined)
+                    for x, top, bottom in sorted(column, key=lambda c: c[1]):
+                        if len(joined) > start and joined[-1][1] <= top <= joined[-1][2] + 1:
+                            joined[-1] = (joined[-1][0], joined[-1][1], max(bottom, joined[-1][2]))
+                        else:
+                            joined.append((x, top, bottom))
+                    column = []
+                column.append(u)
             upright += [j for j in joined if j not in upright]
             staves = []  # five evenly spaced lines of one length
             for (left, right), ys in flat.items():

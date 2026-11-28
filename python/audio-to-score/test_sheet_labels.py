@@ -924,6 +924,24 @@ class SheetLabelsTests(unittest.TestCase):
         self.assertEqual(piano.tempo_from_words(root), [(1, 74)], 'rit. slows from 80 in bar 2, then 60 is printed')
         self.assertEqual([t.get('tempo') for t in root.iter('sound')], ['80', '74', '60'])
 
+    def test_bar_lines_in_pieces_join_per_system(self):
+        """Bar lines drawn one piece per staff, at almost the same x in two systems (MuseScore): each
+        system's pieces join into its own bar line, not onto the other system's."""
+        from sheet_labels import pdf_grid
+        folder = Path(tempfile.mkdtemp(dir=piano.WORK))
+        with pymupdf.open() as pdf:
+            page = pdf.new_page(width=400, height=400)
+            for top, nudge in ((60, 0.1), (220, 0)):  # one lower-system line sits 0.1 left of the upper one
+                for staff in (top, top + 80):
+                    for k in range(5):
+                        page.draw_line((20, staff + 10 * k), (380, staff + 10 * k))
+                for x in (20, 140, 260, 380):
+                    x += nudge if x == 140 else 0
+                    page.draw_line((x, top), (x, top + 80))  # broken at the lower staff's top line
+                    page.draw_line((x, top + 80), (x, top + 120))
+            pdf.save(folder / 'sheet.pdf')
+        self.assertEqual([len(s[3]) for s in pdf_grid(folder / 'sheet.pdf')], [3, 3])
+
     def test_cedere_long_rall_and_t_degree_are_tempo_words(self):
         """MuseScore arrangers write "cedere........" (slow down), "rall." with a long dotted tail and "T°"
         (back to tempo): all are read from the PDF and played, and T° restores the speed."""
