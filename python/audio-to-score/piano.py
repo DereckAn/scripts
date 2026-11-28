@@ -847,16 +847,22 @@ def midi_musicxml(midi, target, title, facts=None):
         part.partName = part.partAbbreviation = None
         for inst in part.recurse().getElementsByClass(instrument.Instrument):
             inst.partName = inst.instrumentName = inst.partAbbreviation = inst.instrumentAbbreviation = None
-        signature = part.recurse().getElementsByClass(key.KeySignature).first()
-        if opening and signature is not None:
-            if signature.sharps != opening.sharps:
-                raise SheetError(f'song.json key "{facts["key"]}" does not match the file\'s key signature.')
-            signature.activeSite.replace(signature, copy.deepcopy(opening))
+        first_bar = part.getElementsByClass(stream.Measure).first()
+        if first_bar is None:
+            continue
+        if opening:
+            signature = first_bar.getElementsByClass(key.KeySignature).getElementsByOffset(0).first()
+            if signature is None:
+                first_bar.insert(0, copy.deepcopy(opening))
+            else:
+                if signature.sharps != opening.sharps:
+                    raise SheetError(f'song.json key "{facts["key"]}" does not match the file\'s key signature.')
+                first_bar.replace(signature, copy.deepcopy(opening))
         if facts.get("bpm"):
             mark = part.recurse().getElementsByClass(tempo.MetronomeMark).first()
             if mark is not None and mark.getOffsetInHierarchy(part) == 0:  # not a later mark at its bar's start
                 mark.activeSite.remove(mark)
-            part.getElementsByClass(stream.Measure).first().insert(0, tempo.MetronomeMark(number=facts["bpm"]))
+            first_bar.insert(0, tempo.MetronomeMark(number=facts["bpm"]))
     score.write("musicxml", fp=target)
     return target
 

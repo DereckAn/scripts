@@ -1015,6 +1015,25 @@ class SheetLabelsTests(unittest.TestCase):
             measures = ET.parse(folder / 'song.musicxml').getroot().find('part').findall('measure')
             self.assertEqual([(i, s.get('tempo')) for i, m in enumerate(measures) for s in m.iter('sound') if s.get('tempo')],
                              expected)
+    def test_library_key_keeps_a_later_key_change(self):
+        import mido
+
+        midi = mido.MidiFile(ticks_per_beat=480)
+        meta = midi.add_track()
+        meta.append(mido.MetaMessage('time_signature', numerator=4, denominator=4))
+        meta.append(mido.MetaMessage('key_signature', key='A', time=1920))
+        notes = midi.add_track()
+        for pitch in (69, 71, 72, 76, 69, 71, 73, 76):
+            notes.append(mido.Message('note_on', note=pitch, velocity=80))
+            notes.append(mido.Message('note_off', note=pitch, time=480))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            source, target = Path(tmp) / 'song.mid', Path(tmp) / 'song.musicxml'
+            midi.save(source)
+            piano.midi_musicxml(source, target, 'Rondo', {'key': 'A minor'})
+            keys = ET.parse(target).findall('part/measure/attributes/key')
+        self.assertEqual([(k.findtext('fifths'), k.findtext('mode')) for k in keys], [('0', 'minor'), ('3', 'major')])
+
     def test_both_hands_audio_lasts_to_the_end(self):
         """The right hand stops after bar 1, the left plays three bars: both hands' Studio audio is
         one length, so the right hand (Studio's clock) doesn't cut the left hand off."""
