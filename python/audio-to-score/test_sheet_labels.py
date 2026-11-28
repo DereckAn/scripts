@@ -1026,6 +1026,26 @@ class SheetLabelsTests(unittest.TestCase):
         piano.sweep_work()
         self.assertFalse(old.exists(), 'Older than KEEP_DAYS: deleted')
         self.assertTrue(new.exists(), 'Recent: kept')
+
+    def test_expired_uploads_cannot_be_queued(self):
+        import os
+
+        client = TestClient(piano.app)
+        for registry, endpoint, filename in (
+            (piano.SOURCES, '/api/convert', 'source.wav'),
+            (piano.SHEETS, '/api/sheets/play', 'source.pdf'),
+        ):
+            with self.subTest(endpoint=endpoint), tempfile.TemporaryDirectory(dir=piano.WORK) as tmp:
+                folder = Path(tmp)
+                source = folder / filename
+                source.touch()
+                old = time.time() - (piano.KEEP_DAYS + 1) * 86400
+                os.utime(folder, (old, old))
+                with patch.dict(registry, {folder.name: (source, 'Expired upload')}):
+                    piano.sweep_work()
+                    self.assertNotIn(folder.name, registry)
+                    self.assertEqual(client.post(endpoint, json={'source': folder.name}).status_code, 400)
+
     def test_library_bpm_keeps_a_later_tempo_change(self):
         """song.json "bpm" replaces a tempo at the start of the piece, but a first tempo mark at the start
         of bar 2 (offset 0 within its bar) stays."""

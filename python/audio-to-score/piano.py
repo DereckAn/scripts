@@ -59,11 +59,15 @@ def sweep_work():
     """Delete WORK folders and files last changed more than KEEP_DAYS ago."""
     old = time.time() - KEEP_DAYS * 86400
     for item in WORK.iterdir():
-        if item.stat().st_mtime < old:
+        try:
+            expired = item.stat().st_mtime < old
+        except FileNotFoundError:
+            continue
+        if expired:
             shutil.rmtree(item, ignore_errors=True) if item.is_dir() else item.unlink(missing_ok=True)
-
-
-sweep_work()
+            if not item.exists():
+                SOURCES.pop(item.name, None)
+                SHEETS.pop(item.name, None)
 
 
 def beat_pos(t, beats):
@@ -696,6 +700,8 @@ SHEETS = {}  # source id -> (PDF path, title)
 JOBS = {}  # job id -> {"state", "progress", "stage", "result" | "error"}
 RUN_LOCK = threading.Lock()  # ponytail: one conversion at a time (CPU-bound); a queue view if several users share it
 
+sweep_work()
+
 
 @app.get("/")
 def index():
@@ -906,8 +912,9 @@ class LabelRequest(BaseModel):
 
 @app.post("/api/sheets/label")
 def label_sheet(req: LabelRequest):
-    if req.source not in SHEETS:
-        return JSONResponse({"error": "Upload a sheet PDF first."}, status_code=400)
+    source = SHEETS.get(req.source)
+    if source is None:
+        return JSONResponse({"error": "Upload a sheet PDF to label it."}, status_code=400)
     if req.naming not in NAMING:
         return JSONResponse({"error": "Choose letter names or fixed-Do solfège."}, status_code=400)
     try:
@@ -920,7 +927,7 @@ def label_sheet(req: LabelRequest):
         return JSONResponse({"error": "Install the AI model to use AI coloring (see README.md)."}, status_code=503)
     if not audiveris_command():
         return JSONResponse({"error": "Install Audiveris to recognize PDFs (see README.md)."}, status_code=503)
-    path, title = SHEETS[req.source]
+    path, title = source
     if path.suffix == ".musicxml":
         return JSONResponse({"error": "This works on a PDF page. For MusicXML, use Play in Practice Studio "
                                       "(note names and colors are there)."}, status_code=400)
@@ -1729,9 +1736,10 @@ def play_result(xml, out, title, step, recognized=True, pedals=()):
 def play_sheet(req: SheetRequest):
     """An uploaded sheet in the Practice Studio, no recording needed: recognized notes are
     engraved and voiced exactly like a converted recording."""
-    if req.source not in SHEETS:
-        return JSONResponse({"error": "Upload a sheet first."}, status_code=400)
-    path, title = SHEETS[req.source]
+    source = SHEETS.get(req.source)
+    if source is None:
+        return JSONResponse({"error": "Upload a sheet to open it for practice."}, status_code=400)
+    path, title = source
     homr = req.engine == "homr"
     if path.suffix != ".musicxml" and not (homr_command() if homr else audiveris_command()):
         return JSONResponse({"error": f"Install {'homr' if homr else 'Audiveris'} to read sheets (see README.md)."}, status_code=503)
@@ -1773,11 +1781,12 @@ class CleanRequest(BaseModel):
 
 @app.post("/api/sheets/clean")
 def clean_sheet(req: CleanRequest):
-    if req.source not in SHEETS:
-        return JSONResponse({"error": "Upload a sheet first."}, status_code=400)
+    source = SHEETS.get(req.source)
+    if source is None:
+        return JSONResponse({"error": "Upload a sheet to make a clean PDF."}, status_code=400)
     if not tracer_command():
         return JSONResponse({"error": "Install potrace to make a clean PDF (see README.md)."}, status_code=503)
-    path, title = SHEETS[req.source]
+    path, title = source
     if path.suffix == ".musicxml":
         return JSONResponse({"error": "This works on a PDF page. For MusicXML, use Play in Practice Studio "
                                       "(note names and colors are there)."}, status_code=400)
@@ -1857,9 +1866,10 @@ def score_recording(req: RecordingRequest):
     xml = folder / "score.musicxml"
     if not re.fullmatch(r"piano-[\w-]+", req.score) or not xml.is_file():
         return JSONResponse({"error": "That score is no longer available. Open the sheet again."}, status_code=400)
-    if req.source not in SOURCES:
-        return JSONResponse({"error": "Upload the recording first."}, status_code=400)
-    audio, _ = SOURCES[req.source]
+    source = SOURCES.get(req.source)
+    if source is None:
+        return JSONResponse({"error": "Upload the recording to follow it with the score."}, status_code=400)
+    audio, _ = source
 
     def work(step):
         step(0)
@@ -1885,11 +1895,12 @@ def score_recording(req: RecordingRequest):
 
 @app.post("/api/convert")
 def convert(req: ConvertRequest):
-    if req.source not in SOURCES:
-        return JSONResponse({"error": "Load a recording first."}, status_code=400)
+    source = SOURCES.get(req.source)
+    if source is None:
+        return JSONResponse({"error": "Load a recording to convert it."}, status_code=400)
     if req.engine not in ("ByteDance", "Transkun"):
         return JSONResponse({"error": "Unknown engine."}, status_code=400)
-    path, title = SOURCES[req.source]
+    path, title = source
     return start_job(lambda step: transcribe(path, req.engine, max(0.0, req.start), req.end, title, step),
                      STAGES, STAGE_WEIGHT, "Conversion failed. Try the other engine or a shorter section.")
 
