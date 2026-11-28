@@ -6,6 +6,7 @@ import json
 import math
 import re
 from fractions import Fraction
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -50,6 +51,18 @@ BEATS = None  # beat_this tracker, loaded on first run
 SOUNDFONT = str(Path(__file__).parent / "soundfonts" / "GeneralUser-GS.sf2")
 WORK = (Path(tempfile.gettempdir()) / "piano-to-score").resolve()  # results live here; the web server may serve only this folder
 WORK.mkdir(exist_ok=True)
+KEEP_DAYS = 7  # uploads and results older than this are deleted at startup and on each new upload
+
+
+def sweep_work():
+    """Delete WORK folders and files last changed more than KEEP_DAYS ago."""
+    old = time.time() - KEEP_DAYS * 86400
+    for item in WORK.iterdir():
+        if item.stat().st_mtime < old:
+            shutil.rmtree(item, ignore_errors=True) if item.is_dir() else item.unlink(missing_ok=True)
+
+
+sweep_work()
 
 
 def beat_pos(t, beats):
@@ -693,6 +706,7 @@ def index():
 @app.post("/api/source")
 async def add_source(file: UploadFile | None = None, link: str = Form("")):
     """Upload a file or fetch a link -> source id plus facts for the file chip and waveform."""
+    sweep_work()
     folder = Path(tempfile.mkdtemp(prefix="src-", dir=WORK))
     try:
         if link.strip():
@@ -713,7 +727,11 @@ async def add_source(file: UploadFile | None = None, link: str = Form("")):
             raise UserError("Choose a recording or paste a link first.")
         info = await run_in_threadpool(probe, path)
     except UserError as e:
+        shutil.rmtree(folder, ignore_errors=True)
         return JSONResponse({"error": str(e)}, status_code=400)
+    except BaseException:
+        shutil.rmtree(folder, ignore_errors=True)
+        raise
     SOURCES[folder.name] = (path, title)
     return {"id": folder.name, "title": title, "url": files_url(path), **info}
 
@@ -760,6 +778,7 @@ def musicxml_source(upload, target):
 
 @app.post("/api/sheets/source")
 async def add_sheet(file: UploadFile):
+    sweep_work()
     folder = Path(tempfile.mkdtemp(prefix="sheet-", dir=WORK))
     try:
         ext = Path(file.filename or "").suffix.lower()
@@ -783,7 +802,11 @@ async def add_sheet(file: UploadFile):
         if ext not in MUSICXML_TYPES:
             info = {**await run_in_threadpool(pdf_info, path), "kind": "pdf"}
     except SheetError as exc:
+        shutil.rmtree(folder, ignore_errors=True)
         return JSONResponse({"error": str(exc)}, status_code=400)
+    except BaseException:
+        shutil.rmtree(folder, ignore_errors=True)
+        raise
     title = Path(file.filename).stem
     SHEETS[folder.name] = (path, title)
     return {"id": folder.name, "title": title, "url": files_url(path), **info}
