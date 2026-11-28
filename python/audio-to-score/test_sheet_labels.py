@@ -841,6 +841,50 @@ class SheetLabelsTests(unittest.TestCase):
         piano.set_tempos(root, [(0, 80)])
         self.assertEqual([t.get('tempo') for t in root.iter('sound')], ['66'])
 
+    def test_pedal_line_carries_on_across_a_system_break(self):
+        """A "Ped." line runs off system 1; its rest starts at system 2's left with no "Ped.", changes at a
+        notch and lifts at its hook. Without the rest, the pedal stays down to the end."""
+        from fontTools.ttLib import TTFont
+        from sheet_labels import pdf_grid, pedal_marks, pedal_spans
+        folder = Path(tempfile.mkdtemp(dir=piano.WORK))
+        font = TTFont('web/fonts/league-spartan-bold.ttf')
+        for table in font['cmap'].tables:
+            if table.isUnicode():
+                table.cmap[0xE650] = 'P'
+        font.save(folder / 'music.ttf')
+
+        def sheet(name, rest):
+            with pymupdf.open() as pdf:
+                page = pdf.new_page(width=400, height=400)
+                for top in (60, 220):  # two systems, three bars each
+                    staff = page.new_shape()  # one path, drawn bottom up: not a pedal line
+                    for k in range(4, -1, -1):
+                        staff.draw_line((20, top + 10 * k), (380, top + 10 * k))
+                    staff.finish(closePath=False)
+                    staff.commit()
+                    for x in (20, 140, 260, 380):
+                        page.draw_line((x, top), (x, top + 40))
+                    for x in (40, 160, 280):
+                        page.draw_line((x, top + 10), (x, top + 35))
+                page.insert_text((40, 125), '\ue650', fontfile=str(folder / 'music.ttf'), fontname='M', fontsize=12)
+                page.draw_line((52, 122), (378, 122))  # to the system's end, no hook
+                if rest:
+                    line = page.new_shape()
+                    for a, b in [((70, 282), (196, 282)), ((196, 282), (200, 276)), ((200, 276), (204, 282)),
+                                 ((204, 282), (300, 282)), ((300, 282), (300, 276))]:
+                        line.draw_line(a, b)
+                    line.finish(closePath=False)
+                    line.commit()
+                pdf.save(folder / name)
+            return folder / name
+
+        for rest, expected in [(True, [(0, 4.4), (4.4, 5.2)]), (False, [(0, 6)])]:
+            path = sheet(f'sheet{rest}.pdf', rest)
+            grid = pdf_grid(path)
+            self.assertEqual([len(s[3]) for s in grid], [3, 3])
+            spans = pedal_spans(pedal_marks(path), grid)
+            self.assertEqual([(round(a, 2), round(b, 2)) for a, b in spans], expected)
+
     def test_later_tempo_marks_are_played_at_their_bars(self):
         """"♩ = 80" over bar 1, "rit." over bar 2 and "♩ = 60" over bar 3 of a one-line PDF -> the bars'
         tempos: 80, slowing (rit.), then 60. Words count only for readers that don't read text."""

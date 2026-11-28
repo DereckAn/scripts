@@ -814,9 +814,10 @@ PEDAL_DOWN, PEDAL_UP = 0xE650, 0xE655  # SMuFL keyboardPedalPed "Ped." and keybo
 
 
 def pedal_marks(pdf_path):
-    """[(page, "down" | "up" | "sim", x, top, bottom)] in page fractions: SMuFL "Ped." and "*" glyphs
-    (MuseScore, Dorico, newer Finale), "sim." (keep pedaling likewise) and the line a "Ped." starts,
-    which changes the pedal at each notch and lifts it at its end hook.
+    """[(page, "down" | "up" | "sim" | "notch", x, top, bottom)] in page fractions: SMuFL "Ped." and "*"
+    glyphs (MuseScore, Dorico, newer Finale), "sim." (keep pedaling likewise) and the line a "Ped." starts,
+    which changes the pedal at each notch and lifts it at its end hook. A line broken at a system's end
+    goes on, with no "Ped.", from the next system's left; its notches are "notch" (a change if held).
     Scans and path-only PDFs give none."""
     found = []
     with pymupdf.open(pdf_path) as pdf:
@@ -824,6 +825,13 @@ def pedal_marks(pdf_path):
             W, H = page.rect.width, page.rect.height
             # ponytail: a line drawn as one path, segments in order (MuseScore); split paths only give the "Ped."
             paths = [[(it[1], it[2]) for it in d["items"] if it[0] == "l"] for d in page.get_drawings()]
+            flat = [p for p in paths if p and abs(p[0][0].y - p[0][1].y) < 0.5]  # starting level, not at a hook
+
+            def notches(line, change, top, bottom):
+                """Rising above the line: a notch (a change), or the end hook (up)."""
+                base, points = line[0][0].y, [b for _, b in line]
+                return [(page.number, "up" if all(q.y < base - 1 for q in points[k:]) else change, p.x / W, top / H, bottom / H)
+                        for k, p in enumerate(points) if p.y < base - 1 and (k == 0 or points[k - 1].y >= base - 1)]
             for block in page.get_text("rawdict")["blocks"]:
                 for line in block.get("lines", []):
                     for span in line["spans"]:
@@ -837,15 +845,16 @@ def pedal_marks(pdf_path):
                             if code != PEDAL_DOWN:
                                 continue
                             found.append((page.number, "down", x0 / W, y0 / H, y1 / H))  # starts at its note
-                            line = next((p for p in paths if p and abs(p[0][0].y - p[0][1].y) < 0.5
-                                         and x1 - 2 <= p[0][0].x <= x1 + 10 and y0 <= p[0][0].y <= y1 + 2), None)
-                            if not line:
-                                continue
-                            base, points = line[0][0].y, [b for _, b in line]
-                            for k, p in enumerate(points):  # rising above the line: a notch, or the end hook
-                                if p.y < base - 1 and (k == 0 or points[k - 1].y >= base - 1):
-                                    last = all(q.y < base - 1 for q in points[k:])
-                                    found.append((page.number, "up" if last else "down", p.x / W, y0 / H, y1 / H))
+                            line = next((p for p in flat if x1 - 2 <= p[0][0].x <= x1 + 10 and y0 <= p[0][0].y <= y1 + 2), None)
+                            if line:
+                                flat.remove(line)
+                                found += notches(line, "down", y0, y1)
+            # a line with no "Ped." starting at a system's left: the rest of one broken at the system before
+            staff = [a.x for p in flat for a, b in p if abs(b.x - a.x) > W / 2]
+            for line in flat:
+                joined = all(abs(b.x - a.x) + abs(b.y - a.y) < 0.5 for (_, b), (a, _) in zip(line, line[1:]))
+                if staff and joined and line[0][0].x < min(staff) + W / 5:
+                    found += notches(line, "notch", line[0][0].y - 8, line[0][0].y + 2)
     return found
 
 
@@ -958,7 +967,8 @@ def pedal_spans(marks, systems):
             events += [(b, "down") for b in range(int(p), total) if b < stop]
     spans, down = [], None
     for p, kind in sorted(events, key=lambda e: (e[0], e[1] != "up")):
-        if kind == "down" or (kind == "up" and down is not None):
+        if kind == "down" or (kind in ("up", "notch") and down is not None):  # a held line's notch: a change
+            kind = "down" if kind == "notch" else kind
             if down is not None and p > down:
                 spans.append((down, p))
             down = p if kind == "down" else None
