@@ -41,6 +41,7 @@ from sheet_labels import (SheetError, SHEET_STAGES, NAMING, audiveris_command,
                           ai_model, clean_pdf, tracer_command, image_to_pdf, IMAGE_TYPES,
                           FONTS, FONT_CSS, rgb, contrast_color, recognition_copy, RECOGNITION_VERSION,
                           music_symbols, place_symbols, tuplet_marks, broken_bars, broken_bar_list, CLEARLY_FEWER,
+                          restore_dropped_bars,
                           homr_command, homr_read, fix_zero_divisions, metronome_mark, pedal_marks, pedal_spans, omr_grid, pdf_grid,
                           tempo_marks, tempo_bars, TEMPO_TERMS, TEMPO_WORDS, SLOWER, FASTER, BACK)
 
@@ -993,6 +994,7 @@ def sheet_musicxml(mxl, xml, placed=(), tempos=()):
         root = re.search(r'full-path="([^"]+)"', archive.read("META-INF/container.xml").decode())[1]
         score = ET.fromstring(archive.read(root))
     fix_zero_divisions(score)  # first: every repair below divides by divisions
+    restore_dropped_bars(score)  # before anything counts bars: tempo marks and pedals go by bar index
     fix_chord_beams(score)
     mark_symbols(score, placed)  # before duplets: symbols are placed at the recognized onsets
     apply_tuplets(score, placed)

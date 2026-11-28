@@ -1051,6 +1051,24 @@ class SheetLabelsTests(unittest.TestCase):
         self.assertEqual([d.text for d in bar.iter('duration')], ['32', '32', '32'])
         self.assertEqual(bar.findtext('attributes/divisions'), '8')
 
+    def test_bar_audiveris_left_out_is_put_back_and_flagged(self):
+        """Audiveris skips a measure number when its export crashes on that bar (Once upon a
+        December's 74, 80, 116): a bar of rests goes back in its place, so later bars keep their
+        index, and it's flagged as broken."""
+        from sheet_labels import restore_dropped_bars
+        note = '<note><pitch><step>C</step><octave>4</octave></pitch><duration>6</duration><type>half</type><dot/><staff>1</staff></note>'
+        root = ET.fromstring(
+            '<score-partwise><part id="P1"><measure number="1"><attributes><divisions>2</divisions><staves>2</staves>'
+            '<time><beats>3</beats><beat-type>4</beat-type></time></attributes>' + note + '</measure>'
+            + ''.join(f'<measure number="{n}">{note}</measure>' for n in (2, 5, 6)) + '</part></score-partwise>')
+        self.assertEqual(restore_dropped_bars(root), [3, 4])
+        bars = root.findall('part/measure')
+        self.assertEqual([m.get('number') for m in bars], ['1', '2', '3', '4', '5', '6'])
+        self.assertEqual([d.text for d in bars[2].iter('duration')], ['6', '6', '6'], 'Rest, backup, rest: one 3/4 bar per staff')
+        self.assertEqual([n.findtext('staff') for n in bars[2].iter('note')], ['1', '2'])
+        self.assertEqual(broken_bar_list(root), ([2, 3], 6))
+        self.assertEqual(restore_dropped_bars(root), [], 'Nothing left to restore')
+
 
 if __name__ == '__main__':
     unittest.main()
