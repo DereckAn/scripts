@@ -828,7 +828,7 @@ def midi_musicxml(midi, target, title, facts=None):
             signature.activeSite.replace(signature, copy.deepcopy(opening))
         if facts.get("bpm"):
             mark = part.recurse().getElementsByClass(tempo.MetronomeMark).first()
-            if mark is not None and mark.offset == 0:
+            if mark is not None and mark.getOffsetInHierarchy(part) == 0:  # not a later mark at its bar's start
                 mark.activeSite.remove(mark)
             part.getElementsByClass(stream.Measure).first().insert(0, tempo.MetronomeMark(number=facts["bpm"]))
     score.write("musicxml", fp=target)

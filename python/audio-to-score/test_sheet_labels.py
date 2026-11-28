@@ -841,6 +841,26 @@ class SheetLabelsTests(unittest.TestCase):
         piano.set_opening_tempo(root, 80)
         self.assertEqual([t.get('tempo') for t in root.iter('sound')], ['66'])
 
+    def test_library_bpm_keeps_a_later_tempo_change(self):
+        """song.json "bpm" replaces a tempo at the start of the piece, but a first tempo mark at the start
+        of bar 2 (offset 0 within its bar) stays."""
+        import mido
+        folder = Path(tempfile.mkdtemp(dir=piano.WORK))
+        for first, expected in ((0, [(0, '110')]), (1, [(0, '110'), (1, '90')])):
+            mid = mido.MidiFile(ticks_per_beat=480)
+            track = mido.MidiTrack()
+            mid.tracks.append(track)
+            for bar in range(3):
+                if bar == first:
+                    track.append(mido.MetaMessage('set_tempo', tempo=mido.bpm2tempo(90), time=0))
+                track.append(mido.Message('note_on', note=60, velocity=80, time=0))
+                track.append(mido.Message('note_off', note=60, time=1920))
+            mid.save(folder / 'song.mid')
+            piano.midi_musicxml(folder / 'song.mid', folder / 'song.musicxml', 'Song', {'bpm': 110})
+            measures = ET.parse(folder / 'song.musicxml').getroot().find('part').findall('measure')
+            self.assertEqual([(i, s.get('tempo')) for i, m in enumerate(measures) for s in m.iter('sound') if s.get('tempo')],
+                             expected)
+
     def test_zero_divisions_bar_is_retimed(self):
         """Audiveris's <divisions>0</divisions> (Una Mattina's last bar) used to crash the bar check."""
         root = ET.fromstring(
