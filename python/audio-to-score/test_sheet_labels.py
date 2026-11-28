@@ -841,6 +841,27 @@ class SheetLabelsTests(unittest.TestCase):
         piano.set_opening_tempo(root, 80)
         self.assertEqual([t.get('tempo') for t in root.iter('sound')], ['66'])
 
+    def test_both_hands_audio_lasts_to_the_end(self):
+        """The right hand stops after bar 1, the left plays three bars: both hands' Studio audio is
+        one length, so the right hand (Studio's clock) doesn't cut the left hand off."""
+        folder = Path(tempfile.mkdtemp(dir=piano.WORK))
+        note = lambda step, octave, staff: (f'<note><pitch><step>{step}</step><octave>{octave}</octave></pitch>'
+                                            f'<duration>4</duration><type>whole</type><staff>{staff}</staff></note>')
+        rest = '<note><rest/><duration>4</duration><staff>1</staff></note>'
+        bars = ''.join(
+            f'<measure number="{n}">' + ('<attributes><divisions>1</divisions><time><beats>4</beats><beat-type>4</beat-type>'
+                                         '</time><staves>2</staves><clef number="1"><sign>G</sign><line>2</line></clef>'
+                                         '<clef number="2"><sign>F</sign><line>4</line></clef></attributes>' if n == 1 else '')
+            + (note('E', 5, 1) if n == 1 else rest) + '<backup><duration>4</duration></backup>' + note('C', 3, 2) + '</measure>'
+            for n in (1, 2, 3))
+        xml = folder / 'score.musicxml'
+        xml.write_text('<score-partwise version="3.1"><part-list><score-part id="P1"><part-name>P</part-name></score-part>'
+                       f'</part-list><part id="P1">{bars}</part></score-partwise>')
+        studio = piano.engrave_and_voice(xml, folder, lambda *a, **k: None, 0)['studio']
+        seconds = {hand: piano.probe(piano.WORK / studio[hand].removeprefix('/files/'))['duration'] for hand in ('rh', 'lh')}
+        self.assertGreater(seconds['lh'], 5, f'The left hand plays all three bars: {seconds}')
+        self.assertAlmostEqual(seconds['rh'], seconds['lh'], delta=0.1, msg=f'One length for both hands: {seconds}')
+
     def test_zero_divisions_bar_is_retimed(self):
         """Audiveris's <divisions>0</divisions> (Una Mattina's last bar) used to crash the bar check."""
         root = ET.fromstring(
