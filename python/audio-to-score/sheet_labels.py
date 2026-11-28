@@ -1069,8 +1069,6 @@ def pedal_spans(marks, systems):
         above = [i for i in here if systems[i][1] < (top + bottom) / 2]  # pedal marks sit under their system
         i = max(above, key=lambda i: systems[i][1]) if above else min(here, key=lambda i: systems[i][1])
         _, _, lowest, bars = systems[i]
-        if kind == "up" and x >= bars[-1][1] - 0.02:  # a line broken at the end of the system goes on
-            continue
         if kind == "sim" and top < lowest:  # "sim." for something else, inside the staves
             continue
         b = next((k for k, (_, right) in enumerate(bars) if x < right), len(bars) - 1)

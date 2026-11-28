@@ -993,6 +993,21 @@ def pick_reading(pdf, scores, folder):
     return readings[1] if broken[1] <= broken[0] - CLEARLY_FEWER else readings[0]
 
 
+def prepare_audiveris_score(pdf, scores, output):
+    """Repair the recognized score for Studio playback and the accuracy benchmark."""
+    if len(scores) != 1:  # ponytail: multi-movement books; join them if such sheets turn up
+        raise SheetError("This sheet was recognized as several separate pieces. Upload one piece at a time.")
+    reading = scores[0]
+    book = next(iter(sorted(reading.parent.glob("*.omr"))), None)
+    grid = omr_grid(book) if book else pdf_grid(pdf)
+    placed, clefs = (), ((), ())
+    if book:
+        placed = place_symbols(music_symbols(pdf) + tuplet_marks(pdf), book)
+        clefs = (clef_bars(omr_clefs(book), grid), clef_bars(printed_clefs(pdf), grid))
+    xml = sheet_musicxml(reading, output, placed, sheet_tempos(pdf, grid), clefs)
+    return xml, grid
+
+
 def sheet_musicxml(mxl, xml, placed=(), tempos=(), clefs=((), ())):
     """Unpack Audiveris's compressed .mxl, repair what Verovio can't read and add tempo steps.
     (Rewriting it through music21 fails on recognized scores whose voices don't line up.)"""
@@ -1028,6 +1043,8 @@ def apply_clefs(root, read, printed):
     are set to the sheet's (MusicXML pitches sound as written; the "8" is for display).
     Returns how many notes moved."""
     # ponytail: a clef change mid-bar counts from the bar's start (see #11)
+    if not printed:
+        return 0
     changes = {}
     for kind, clefs in (("read", read), ("printed", printed)):
         for bar, staff, sign, octaves in clefs:
@@ -1035,13 +1052,35 @@ def apply_clefs(root, read, printed):
     position = lambda clef: MIDDLE_LINE[clef[0]] + 7 * clef[1]
     moved = 0
     for part in root.findall("part"):
+        staff_count = max((int(s.text) for s in part.iter("staves")), default=1)
+        staves = {str(i) for i in range(1, staff_count + 1)}
+        staves.update(s.text for s in part.iter("staff"))
         now, fifths = {}, 0  # per staff: {"read": clef, "printed": clef}
         for i, measure in enumerate(part.findall("measure")):
+            changed = []
             for staff, clefs in changes.get(i, {}).items():
-                now.setdefault(staff, {}).update(clefs)
+                state = now.setdefault(staff, {})
+                if "printed" in clefs and clefs["printed"] != state.get("printed"):
+                    changed.append(staff)
+                state.update(clefs)
             fifths = int(measure.findtext("attributes/key/fifths") or fifths)
             keyed = {step: (1 if fifths > 0 else -1) for step in ("FCGDAEB"[:fifths] if fifths > 0 else "BEADGCF"[:-fifths])}
-            for clef in measure.iter("clef"):
+            existing = list(measure.iter("clef"))
+            missing = staves.intersection(changed) - {clef.get("number", "1") for clef in existing}
+            if missing:
+                attributes = measure.find("attributes")
+                if attributes is None:
+                    attributes = ET.Element("attributes")
+                    lead = next((j for j, el in enumerate(measure) if el.tag not in ("print", "barline")), len(measure))
+                    measure.insert(lead, attributes)
+                # MusicXML orders clefs before staff details, transpositions and measure styles.
+                end = next((j for j, el in enumerate(attributes)
+                            if el.tag in ("staff-details", "transpose", "for-part", "directive", "measure-style")), len(attributes))
+                for j, staff in enumerate(sorted(missing, key=int), end):
+                    clef = ET.Element("clef", number=staff)
+                    attributes.insert(j, clef)
+                    existing.append(clef)
+            for clef in existing:
                 state = now.get(clef.get("number", "1"), {})
                 if "printed" in state:
                     sign, octaves = state["printed"]
@@ -1080,16 +1119,20 @@ def apply_clefs(root, read, printed):
 def set_tempos(root, marks):
     """Tempo marks read from the PDF [(bar, ♩ per minute or tempo words)] into the first part:
     numbers as an invisible <sound tempo> (unless that bar already has one), words as text that
-    tempo_from_words then plays. Words from the PDF replace the reader's own tempo words (OCR drops
-    "T°" and turns "più lento" into "lento")."""
-    part = root.find("part")
-    measures = part.findall("measure") if part is not None else []
-    if any(isinstance(v, str) for _, v in marks):  # the PDF's words are exact: drop the reader's guesses
-        for words in root.iter("words"):
-            if TEMPO_WORDS.search(words.text or ""):
-                words.text = ""
+    tempo_from_words then plays. PDF words replace the reader's tempo words in matching measures."""
+    parts = [part.findall("measure") for part in root.findall("part")]
+    if not parts:
+        return
+    measures = parts[0]
+    replaced = {bar for bar, value in marks if isinstance(value, str) and 0 <= bar < len(measures)}
+    for part in parts:
+        for bar in replaced:
+            if bar < len(part):
+                for words in part[bar].iter("words"):
+                    if TEMPO_WORDS.search(words.text or ""):
+                        words.text = ""
     for bar, value in marks:
-        if bar >= len(measures):
+        if not 0 <= bar < len(measures):
             continue
         measure, number = measures[bar], not isinstance(value, str)
         if number and any(t.get("tempo") for t in measure.iter("sound")):
@@ -1139,7 +1182,7 @@ def tempo_from_words(root):
             shade = re.search(rf"\b(più|piu|meno)\s+{term}\b", text)
             if shade:  # "più lento": a step slower than now, not Lento itself; "meno" turns it around
                 slower = (TEMPO_TERMS[term] < 100) == (shade[1] != "meno")  # lento, adagio: slow words
-                base = round(base * (0.85 if slower else 1.15))
+                base = round(current * (0.85 if slower else 1.15))
             else:
                 base = TEMPO_TERMS[term]
             current = target = base; ramp = None
@@ -1717,15 +1760,8 @@ def play_sheet(req: SheetRequest):
             ET.ElementTree(score).write(out / "score.musicxml", encoding="UTF-8", xml_declaration=True)
             return play_result(out / "score.musicxml", out, title, step, pedals=pedal_spans(pedal_marks(path), grid))
         _, scores = sheet_recognition(path, step)
-        if len(scores) != 1:  # ponytail: multi-movement books; join them if such sheets turn up
-            raise SheetError("This sheet was recognized as several separate pieces. Upload one piece at a time.")
-        books = sorted(scores[0].parent.glob("*.omr"))
-        placed = place_symbols(music_symbols(path) + tuplet_marks(path), books[0]) if books else []
-        grid = omr_grid(books[0]) if books else pdf_grid(path)
-        tempos = sheet_tempos(path, grid)  # exact text beats Audiveris's OCR
-        clefs = (clef_bars(omr_clefs(books[0]), grid), clef_bars(printed_clefs(path), grid)) if books else ((), ())
-        return play_result(sheet_musicxml(scores[0], out / "score.musicxml", placed, tempos, clefs), out, title, step,
-                           pedals=pedal_spans(pedal_marks(path), grid))
+        xml, grid = prepare_audiveris_score(path, scores, out / "score.musicxml")
+        return play_result(xml, out, title, step, pedals=pedal_spans(pedal_marks(path), grid))
 
     return start_job(work, ["Reading the sheet", "Recognizing the music", "Engraving the score", "Making the audio"],
                      [0.03, 0.75, 0.07, 0.15], "Could not prepare this sheet for practice. Try a clearer PDF.")

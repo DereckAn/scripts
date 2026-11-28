@@ -923,6 +923,15 @@ class SheetLabelsTests(unittest.TestCase):
         self.assertEqual(piano.tempo_from_words(root), [(1, 74)], 'rit. slows from 80 in bar 2, then 60 is printed')
         self.assertEqual([t.get('tempo') for t in root.iter('sound')], ['80', '74', '60'])
 
+    def test_explicit_pedal_release_near_system_end(self):
+        from sheet_labels import pedal_spans
+
+        grid = [(0, 0.1, 0.2, [(0.12, 0.85)]), (0, 0.45, 0.55, [(0.12, 0.85)])]
+        marks = [(0, 'down', 0.12, 0.21, 0.22), (0, 'up', 0.842, 0.21, 0.22)]
+        [(start, end)] = pedal_spans(marks, grid)
+        self.assertEqual(start, 0)
+        self.assertAlmostEqual(end, (0.842 - 0.12) / (0.85 - 0.12))
+
     def test_bar_lines_in_pieces_join_per_system(self):
         """Bar lines drawn one piece per staff, at almost the same x in two systems (MuseScore): each
         system's pieces join into its own bar line, not onto the other system's."""
@@ -978,6 +987,27 @@ class SheetLabelsTests(unittest.TestCase):
         root = score({2: 'lento'})  # Audiveris's reading of "più lento"
         piano.set_tempos(root, [(1, 'più lento'), (2, 'T°')])
         self.assertEqual(piano.tempo_from_words(root), [(1, 128), (2, 128)], 'T° keeps the new più lento tempo')
+
+    def test_pdf_tempo_words_preserve_ocr_in_other_bars(self):
+        def part(*words):
+            return '<part>' + ''.join(
+                f'<measure><direction><direction-type><words>{word}</words></direction-type></direction></measure>'
+                for word in words
+            ) + '</part>'
+
+        root = ET.fromstring('<score-partwise>' + part('Lento', 'rit.', 'a tempo') + part('Adagio') + '</score-partwise>')
+        piano.set_tempos(root, [(0, 'Allegro'), (0, 'con moto')])
+        self.assertEqual([w.text for w in root.iter('words') if w.text], ['con moto', 'Allegro', 'rit.', 'a tempo'])
+        self.assertEqual(piano.tempo_from_words(root), [(0, 132), (1, 121), (2, 132)])
+
+    def test_relative_tempo_uses_the_speed_after_a_ramp(self):
+        measures = ''.join(
+            f'<measure><direction><direction-type><words>{word}</words></direction-type></direction></measure>'
+            for word in ('Moderato', 'rit.', '', '', 'più lento')
+        )
+        root = ET.fromstring(f'<score-partwise><part>{measures}</part></score-partwise>')
+        self.assertEqual(piano.tempo_from_words(root), [(0, 108), (1, 99), (2, 92), (3, 84), (4, 71)])
+
     def test_rejected_uploads_and_old_results_are_deleted(self):
         """An invalid WAV or PDF upload is refused and leaves nothing behind; folders older than
         KEEP_DAYS are swept, newer ones stay."""
@@ -1128,6 +1158,62 @@ class SheetLabelsTests(unittest.TestCase):
         bar = root.find('part/measure[@number="2"]')
         self.assertEqual(bar_length(bar, 4), 4)
         self.assertEqual([n.findtext('staff') for n in bar.findall('note')], ['1', '2'])
+
+    def test_clef_is_inserted_when_missing_from_the_export(self):
+        note = '<note><pitch><step>B</step><octave>4</octave></pitch><duration>4</duration><staff>2</staff></note>'
+        root = ET.fromstring(
+            '<score-partwise><part><measure number="1"><attributes><divisions>1</divisions><staves>2</staves>'
+            '<clef number="1"><sign>G</sign><line>2</line></clef><staff-details number="2"/></attributes>'
+            f'{note}</measure><measure number="2"><print/>{note}</measure></part>'
+            '<part><measure number="1"><note><rest/><duration>4</duration></note></measure></part></score-partwise>'
+        )
+        self.assertEqual(piano.apply_clefs(root, [(0, 2, 'G', 0)], [(0, 2, 'F', 0), (1, 2, 'F', 1)]), 2)
+        piano_part, single_staff = root.findall('part')
+        first, second = piano_part.findall('measure')
+        self.assertEqual(single_staff.findall('.//clef'), [])
+        self.assertEqual([el.tag for el in first.find('attributes')],
+                         ['divisions', 'staves', 'clef', 'clef', 'staff-details'])
+        self.assertEqual([el.tag for el in second], ['print', 'attributes', 'note'])
+        clefs = [bar.find('attributes/clef[@number="2"]') for bar in (first, second)]
+        self.assertEqual([(c.findtext('sign'), c.findtext('line'), c.findtext('clef-octave-change')) for c in clefs],
+                         [('F', '4', None), ('F', '4', '1')])
+        self.assertEqual([(bar.findtext('note/pitch/step'), bar.findtext('note/pitch/octave')) for bar in (first, second)],
+                         [('D', '3'), ('D', '4')])
+
+    def test_audiveris_benchmark_applies_printed_clef_repair(self):
+        from accuracy import read_sheet
+        from fontTools.ttLib import TTFont
+
+        def recognize_fixture(_source, cache, _progress):
+            score = cache / 'read.mxl'
+            with zipfile.ZipFile(score, 'w') as z:
+                z.writestr('META-INF/container.xml', '<container><rootfiles><rootfile full-path="score.xml"/></rootfiles></container>')
+                z.writestr('score.xml', '<score-partwise><part><measure number="1"><attributes><divisions>1</divisions>'
+                           '<staves>2</staves></attributes><note><pitch><step>B</step><octave>4</octave></pitch>'
+                           '<duration>4</duration><staff>2</staff></note></measure></part></score-partwise>')
+            with zipfile.ZipFile(cache / 'read.omr', 'w') as z:
+                z.writestr('sheet#1/sheet#1.xml', '<sheet><picture width="400" height="400"/><system>'
+                           '<staff id="1"><line><point y="80"/><point y="80"/></line></staff>'
+                           '<staff id="2"><line><point y="240"/><point y="240"/></line></staff>'
+                           '<clef staff="2" kind="TREBLE"><bounds x="30" y="210" w="10" h="30"/></clef>'
+                           '<stack left="60" right="380"/></system></sheet>')
+            return [score]
+
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            with TTFont('web/fonts/league-spartan-bold.ttf') as font:
+                for table in font['cmap'].tables:
+                    if table.isUnicode():
+                        table.cmap[0xE062] = 'F'
+                font.save(folder / 'music.ttf')
+            with pymupdf.open() as pdf:
+                page = pdf.new_page(width=400, height=400)
+                page.insert_text((30, 230), '\uE062', fontfile=str(folder / 'music.ttf'), fontname='M', fontsize=12)
+                pdf.save(folder / 'sheet.pdf')
+            with patch('sheet_labels.recognize', side_effect=recognize_fixture):
+                measure = ET.parse(read_sheet(folder / 'sheet.pdf', folder / 'benchmark')).find('part/measure')
+        self.assertEqual(measure.findtext('attributes/clef[@number="2"]/sign'), 'F')
+        self.assertEqual((measure.findtext('note/pitch/step'), measure.findtext('note/pitch/octave')), ('D', '3'))
 
 
 if __name__ == '__main__':
