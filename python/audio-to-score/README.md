@@ -38,8 +38,8 @@ All attempts include every page; failed pages are never silently dropped.
 ### AI coloring setup (optional)
 
 ```sh
-uv pip install -p .venv oemer==0.1.5 numpy==1.24.3 opencv-python==4.11.0.86
-curl -L -o .venv/lib/python3.10/site-packages/oemer/checkpoints/seg_net/model.onnx \
+uv pip install -p .venv -r requirements.txt   # includes oemer and opencv-python
+curl -L -o .venv/lib/python3.11/site-packages/oemer/checkpoints/seg_net/model.onnx \
   https://github.com/BreezeWhite/oemer/releases/download/checkpoints/2nd_model.onnx
 ```
 

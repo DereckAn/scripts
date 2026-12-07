@@ -5,6 +5,7 @@ import html
 import json
 import re
 from fractions import Fraction
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -515,6 +516,8 @@ def download(link, out):
     """Fetch the audio of a YouTube (or other yt-dlp supported) link as MP3; returns its path, named after the title."""
     if not is_link(link):
         raise UserError("That doesn't look like a link. Paste the full address, e.g. https://www.youtube.com/watch?v=…")
+    if not shutil.which("yt-dlp"):
+        raise UserError("Links need yt-dlp. Install it with `brew install yt-dlp`, or upload an audio file instead.")
     done = subprocess.run(
         ["yt-dlp", "--no-playlist", "--no-progress", "-x", "--audio-format", "mp3",
          "--match-filter", f"duration <= {MAX_MINUTES * 60}", "--max-filesize", "200M",

@@ -10,4 +10,4 @@
 [workspace]
 resolver = "2"
 members = ["setup_core"]
-exclude = ["setup_macos"]
+exclude = ["setup_macos", "niche_sizes"]
