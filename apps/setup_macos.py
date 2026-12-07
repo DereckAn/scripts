@@ -2,6 +2,7 @@
 
 import subprocess
 import os
+import re
 import sys
 import time
 from rich.console import Console
@@ -210,29 +211,73 @@ def configure_git_global() -> None:
     else:
         console.print("[yellow]No se proporcionaron credenciales válidas. Saltando configuración de Git.[/yellow]")
 
-def configure_ssh_key() -> None:
-    """Genera una clave SSH segura y la configura para GitHub usando GitHub CLI."""
-    console.print(Panel("Configurando clave SSH para GitHub...", style="yellow"))
+SSH_PROVIDERS = {
+    "github": {
+        "name": "GitHub",
+        "cli": "gh",
+        "host": "github.com",
+        "key": "~/.ssh/id_ed25519",
+        "auth_status": "gh auth status",
+        "auth_login": "gh auth login",
+        "add_key": 'gh ssh-key add {pub} --title "{title}" --type authentication',
+        "ok_marker": "successfully authenticated",
+        "settings_url": "https://github.com/settings/keys",
+    },
+    "gitlab": {
+        "name": "GitLab",
+        "cli": "glab",
+        "host": "gitlab.com",
+        # id_ed25519_gl_* nunca colisiona con las claves de GitHub
+        "key": "~/.ssh/id_ed25519_gl_personal",
+        "auth_status": "glab auth status --hostname gitlab.com",
+        "auth_login": "glab auth login --hostname gitlab.com",
+        "add_key": 'glab ssh-key add {pub} --title "{title}"',
+        "ok_marker": "Welcome to GitLab",
+        "settings_url": "https://gitlab.com/-/user_settings/ssh_keys",
+    },
+}
 
-    ssh_key_path = os.path.expanduser("~/.ssh/id_ed25519")
+
+def configure_ssh_key() -> None:
+    """Pregunta qué proveedor(es) usar (GitHub, GitLab o ambos) y configura sus claves SSH."""
+    choice = Prompt.ask(
+        "¿Para qué proveedor quieres configurar claves SSH? [1] GitHub  [2] GitLab  [3] Ambos  [4] Ninguno",
+        choices=["1", "2", "3", "4"],
+        default="1",
+    )
+    providers = {"1": ["github"], "2": ["gitlab"], "3": ["github", "gitlab"], "4": []}[choice]
+    if not providers:
+        console.print("[yellow]Saltando configuración de clave SSH.[/yellow]")
+        return
+    for provider in providers:
+        configure_ssh_key_for(provider)
+
+
+def configure_ssh_key_for(provider: str) -> None:
+    """Genera una clave SSH segura y la configura para un proveedor usando su CLI (gh / glab)."""
+    cfg = SSH_PROVIDERS[provider]
+    name, cli, host = cfg["name"], cfg["cli"], cfg["host"]
+    console.print(Panel(f"Configurando clave SSH para {name}...", style="yellow"))
+
+    ssh_key_path = os.path.expanduser(cfg["key"])
     if os.path.exists(ssh_key_path):
-        console.print("[green]Clave SSH ya existe en ~/.ssh/id_ed25519.[/green]")
+        console.print(f"[green]Clave SSH ya existe en {cfg['key']}.[/green]")
         if not Confirm.ask("¿Quieres generar una nueva clave SSH (sobrescribirá la existente)?", default=False):
             console.print("[yellow]Usando clave SSH existente.[/yellow]")
-            add_ssh_key_to_github(ssh_key_path)
+            add_ssh_key_to_provider(provider, ssh_key_path)
             return
 
-    # Verificar si GitHub CLI está instalado
-    if subprocess.run("which gh", shell=True, capture_output=True).returncode != 0:
-        console.print("[yellow]GitHub CLI no encontrado. Instalando...[/yellow]")
-        if not run_command("brew install gh", "Instalando GitHub CLI"):
-            console.print("[red]Error instalando GitHub CLI. Configura la clave manualmente en GitHub.[/red]")
-            show_ssh_key_instructions(ssh_key_path)
+    # Verificar si el CLI del proveedor está instalado
+    if subprocess.run(f"which {cli}", shell=True, capture_output=True).returncode != 0:
+        console.print(f"[yellow]{name} CLI no encontrado. Instalando...[/yellow]")
+        if not run_command(f"brew install {cli}", f"Instalando {name} CLI"):
+            console.print(f"[red]Error instalando {name} CLI. Configura la clave manualmente en {name}.[/red]")
+            show_ssh_key_instructions(ssh_key_path, provider)
             return
 
     # Solicitar correo para la clave SSH
     try:
-        email = Prompt.ask("Ingresa tu correo electrónico para la clave SSH (e.g., juan@example.com)", default="")
+        email = Prompt.ask(f"Ingresa tu correo de {name} para la clave SSH (e.g., juan@example.com)", default="")
     except EOFError:
         console.print("[yellow]Entrada interrumpida. Saltando generación de clave SSH.[/yellow]")
         return
@@ -243,6 +288,10 @@ def configure_ssh_key() -> None:
 
     # Generar clave SSH
     console.print("[yellow]Generando clave SSH (ed25519)...[/yellow]")
+    if os.path.exists(ssh_key_path):
+        os.remove(ssh_key_path)
+        if os.path.exists(f"{ssh_key_path}.pub"):
+            os.remove(f"{ssh_key_path}.pub")
     if not run_command(
         f'ssh-keygen -t ed25519 -C "{email}" -f {ssh_key_path} -N ""',
         "Generando clave SSH"
@@ -254,63 +303,71 @@ def configure_ssh_key() -> None:
     run_command("eval $(ssh-agent -s)", "Iniciando ssh-agent")
     run_command(f"ssh-add {ssh_key_path}", "Añadiendo clave SSH al agente")
 
-    # Configurar ~/.ssh/config
+    # Configurar ~/.ssh/config (un bloque Host por proveedor, sin duplicar)
     ssh_config_path = os.path.expanduser("~/.ssh/config")
-    ssh_config_content = """
-Host github.com
-    HostName github.com
+    ssh_config_content = f"""
+Host {host}
+    HostName {host}
     User git
-    IdentityFile ~/.ssh/id_ed25519
+    IdentityFile {cfg['key']}
     IdentitiesOnly yes
 """
-    if not os.path.exists(os.path.dirname(ssh_config_path)):
-        os.makedirs(os.path.dirname(ssh_config_path))
-    with open(ssh_config_path, "a") as f:
-        if ssh_config_content.strip() not in f.read():
+    os.makedirs(os.path.dirname(ssh_config_path), exist_ok=True)
+    existing = ""
+    if os.path.exists(ssh_config_path):
+        with open(ssh_config_path, "r") as f:
+            existing = f.read()
+    if not re.search(rf"^Host\s+{re.escape(host)}\s*$", existing, re.MULTILINE):
+        with open(ssh_config_path, "a") as f:
             f.write(ssh_config_content)
     run_command(f"chmod 600 {ssh_config_path}", "Configurando permisos de ~/.ssh/config")
 
-    # Añadir clave a GitHub usando GitHub CLI
-    add_ssh_key_to_github(ssh_key_path)
+    # Añadir clave al proveedor usando su CLI
+    add_ssh_key_to_provider(provider, ssh_key_path)
 
-def add_ssh_key_to_github(ssh_key_path: str) -> None:
-    """Añade la clave pública SSH a GitHub usando GitHub CLI."""
+
+def add_ssh_key_to_provider(provider: str, ssh_key_path: str) -> None:
+    """Añade la clave pública SSH a GitHub o GitLab usando su CLI."""
+    cfg = SSH_PROVIDERS[provider]
+    name, cli, host = cfg["name"], cfg["cli"], cfg["host"]
     public_key_path = f"{ssh_key_path}.pub"
     if not os.path.exists(public_key_path):
         console.print("[red]No se encontró la clave pública SSH.[/red]")
         return
 
-    # Verificar autenticación en GitHub CLI
-    console.print("[yellow]Verificando autenticación en GitHub CLI...[/yellow]")
-    if subprocess.run("gh auth status", shell=True, capture_output=True).returncode != 0:
-        console.print("[yellow]Autenticando en GitHub CLI...[/yellow]")
-        if not run_command("gh auth login", "Autenticando en GitHub CLI"):
-            console.print("[red]Error autenticando en GitHub CLI. Configura la clave manualmente en GitHub.[/red]")
-            show_ssh_key_instructions(ssh_key_path)
+    # Verificar autenticación en el CLI
+    console.print(f"[yellow]Verificando autenticación en {name} CLI...[/yellow]")
+    if subprocess.run(cfg["auth_status"], shell=True, capture_output=True).returncode != 0:
+        console.print(f"[yellow]Autenticando en {name} CLI...[/yellow]")
+        if not run_command(cfg["auth_login"], f"Autenticando en {name} CLI"):
+            console.print(f"[red]Error autenticando en {name} CLI. Configura la clave manualmente en {name}.[/red]")
+            show_ssh_key_instructions(ssh_key_path, provider)
             return
 
-    # Añadir la clave a GitHub
-    console.print("[yellow]Añadiendo clave SSH a GitHub...[/yellow]")
-    title = f"MacBook_{time.strftime('%Y%m%d')}"
+    # Añadir la clave
+    console.print(f"[yellow]Añadiendo clave SSH a {name}...[/yellow]")
+    title = f"MacBook_{host}_{time.strftime('%Y%m%d')}"
     if run_command(
-        f'gh ssh-key add {public_key_path} --title "{title}" --type authentication',
-        "Añadiendo clave SSH a GitHub"
+        cfg["add_key"].format(pub=public_key_path, title=title),
+        f"Añadiendo clave SSH a {name}"
     ):
-        console.print("[green]Clave SSH añadida a GitHub correctamente.[/green]")
+        console.print(f"[green]Clave SSH añadida a {name} correctamente.[/green]")
     else:
-        console.print("[red]Error añadiendo clave SSH a GitHub. Configura la clave manualmente.[/red]")
-        show_ssh_key_instructions(ssh_key_path)
+        console.print(f"[red]Error añadiendo clave SSH a {name}. Configura la clave manualmente.[/red]")
+        show_ssh_key_instructions(ssh_key_path, provider)
 
-    # Probar conexión con GitHub
-    console.print("[yellow]Probando conexión SSH con GitHub...[/yellow]")
-    result = subprocess.run("ssh -T git@github.com", shell=True, capture_output=True, text=True)
-    if "successfully authenticated" in result.stderr:
-        console.print("[green]Conexión SSH con GitHub verificada correctamente.[/green]")
+    # Probar conexión
+    console.print(f"[yellow]Probando conexión SSH con {name}...[/yellow]")
+    result = subprocess.run(f"ssh -T git@{host}", shell=True, capture_output=True, text=True)
+    if cfg["ok_marker"] in result.stderr + result.stdout:
+        console.print(f"[green]Conexión SSH con {name} verificada correctamente.[/green]")
     else:
-        console.print("[yellow]No se pudo verificar la conexión con GitHub. Asegúrate de que la clave está correctamente configurada.[/yellow]")
+        console.print(f"[yellow]No se pudo verificar la conexión con {name}. Asegúrate de que la clave está correctamente configurada.[/yellow]")
 
-def show_ssh_key_instructions(ssh_key_path: str) -> None:
-    """Muestra la clave pública SSH e instrucciones para añadirla a GitHub."""
+
+def show_ssh_key_instructions(ssh_key_path: str, provider: str = "github") -> None:
+    """Muestra la clave pública SSH e instrucciones para añadirla manualmente."""
+    cfg = SSH_PROVIDERS[provider]
     public_key_path = f"{ssh_key_path}.pub"
     if os.path.exists(public_key_path):
         with open(public_key_path, "r") as f:
@@ -318,15 +375,16 @@ def show_ssh_key_instructions(ssh_key_path: str) -> None:
         console.print(Panel(
             f"[bold]Clave pública SSH:[/bold]\n{public_key}\n\n"
             "1. Copia la clave pública arriba.\n"
-            "2. Ve a https://github.com/settings/keys \n"
-            "3. Haz clic en 'New SSH key' o 'Add SSH key'.\n"
+            f"2. Ve a {cfg['settings_url']} \n"
+            "3. Haz clic en 'New SSH key' o 'Add new key'.\n"
             "4. Pega la clave en el campo 'Key' y dale un título (e.g., 'MacBook').\n"
-            "5. Haz clic en 'Add SSH key'.",
-            title="Instrucciones para GitHub",
+            "5. Confirma con 'Add SSH key'.",
+            title=f"Instrucciones para {cfg['name']}",
             style="cyan"
         ))
     else:
         console.print("[red]No se encontró la clave pública SSH.[/red]")
+
 
 def add_to_path(app: Dict) -> None:
     """Añade la ruta de un lenguaje al PATH si no está presente."""
@@ -486,12 +544,9 @@ def main() -> None:
     except EOFError:
         console.print("[yellow]Entrada interrumpida. Saltando configuración de credenciales de Git.[/yellow]")
 
-    # Configurar clave SSH para GitHub
+    # Configurar clave SSH (GitHub, GitLab o ambos)
     try:
-        if Confirm.ask("¿Configurar una clave SSH para GitHub?", default=True):
-            configure_ssh_key()
-        else:
-            console.print("[yellow]Saltando configuración de clave SSH.[/yellow]")
+        configure_ssh_key()
     except EOFError:
         console.print("[yellow]Entrada interrumpida. Saltando configuración de clave SSH.[/yellow]")
 

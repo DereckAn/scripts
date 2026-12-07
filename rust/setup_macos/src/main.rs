@@ -232,27 +232,73 @@ fn append_to_ssh_config(content: &str) {
     let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
 }
 
-// Configurar una o varias claves SSH para GitHub (tantas cuentas como quieras)
-fn configure_ssh_key() -> bool {
-    println!("{}", style("Configurando clave(s) SSH para GitHub...").yellow());
-    if !Confirm::new()
-        .with_prompt("¿Configurar clave(s) SSH para GitHub?")
-        .default(true)
-        .interact()
-        .unwrap_or(false)
-    {
-        println!("{}", style("Saltando configuración de clave SSH.").yellow());
-        return true;
+#[derive(Clone, Copy, PartialEq)]
+enum Provider {
+    GitHub,
+    GitLab,
+}
+
+impl Provider {
+    fn name(self) -> &'static str {
+        if self == Provider::GitHub { "GitHub" } else { "GitLab" }
     }
+    fn cli(self) -> &'static str {
+        if self == Provider::GitHub { "gh" } else { "glab" }
+    }
+    fn default_host(self) -> &'static str {
+        if self == Provider::GitHub { "github.com" } else { "gitlab.com" }
+    }
+    // Prefijo del alias Host para cuentas adicionales: github-<slug> / gitlab-<slug>
+    fn alias_prefix(self) -> &'static str {
+        if self == Provider::GitHub { "github" } else { "gitlab" }
+    }
+    // GitHub conserva id_ed25519 / id_ed25519_<slug>; GitLab usa id_ed25519_gl_<slug>
+    // (el slug no contiene "_", así que nunca colisiona con las de GitHub).
+    fn key_path(self, slug: Option<&str>) -> String {
+        match (self, slug) {
+            (Provider::GitHub, None) => format!("{}/.ssh/id_ed25519", home()),
+            (Provider::GitHub, Some(s)) => format!("{}/.ssh/id_ed25519_{}", home(), s),
+            (Provider::GitLab, None) => format!("{}/.ssh/id_ed25519_gl_personal", home()),
+            (Provider::GitLab, Some(s)) => format!("{}/.ssh/id_ed25519_gl_{}", home(), s),
+        }
+    }
+}
+
+// Elegir proveedor(es) y configurar sus claves SSH
+fn configure_ssh_key() -> bool {
+    let choice = Select::new()
+        .with_prompt("¿Para qué proveedor quieres configurar claves SSH?")
+        .items(&["GitHub", "GitLab", "Ambos", "Ninguno (saltar)"])
+        .default(0)
+        .interact()
+        .unwrap_or(3);
+    match choice {
+        0 => configure_provider_keys(Provider::GitHub),
+        1 => configure_provider_keys(Provider::GitLab),
+        2 => {
+            configure_provider_keys(Provider::GitHub);
+            configure_provider_keys(Provider::GitLab)
+        }
+        _ => {
+            println!("{}", style("Saltando configuración de clave SSH.").yellow());
+            true
+        }
+    }
+}
+
+// Configurar una o varias claves SSH para un proveedor (tantas cuentas como quieras)
+fn configure_provider_keys(provider: Provider) -> bool {
+    let pname = provider.name();
+    println!("{}", style(format!("Configurando clave(s) SSH para {}...", pname)).yellow());
 
     if !Command::new("which")
-        .arg("gh")
+        .arg(provider.cli())
         .status()
-        .expect("Error verificando gh")
+        .expect("Error verificando CLI")
         .success()
     {
-        println!("{}", style("GitHub CLI no encontrado. Instalando...").yellow());
-        run_command("brew install gh", "Instalando GitHub CLI");
+        println!("{}", style(format!("{} CLI no encontrado. Instalando...", pname)).yellow());
+        run_command(&format!("brew install {}", provider.cli()), &format!("Instalando {} CLI", pname));
     }
 
     // Opciones globales de SSH en macOS (persistir claves en el llavero)
@@ -262,19 +308,15 @@ fn configure_ssh_key() -> bool {
         append_to_ssh_config("Host *\n    AddKeysToAgent yes\n    UseKeychain yes\n\n");
     }
 
-    // Cuenta 1: personal (host por defecto github.com -> clonas como git@github.com:...)
-    println!("\n{}", style("=== Cuenta 1: personal (host: github.com) ===").cyan());
-    setup_github_account(
-        "personal",
-        &format!("{}/.ssh/id_ed25519", home()),
-        "github.com",
-        "github.com",
-    );
+    // Cuenta 1: personal (host por defecto -> clonas como git@github.com:... / git@gitlab.com:...)
+    let dh = provider.default_host();
+    println!("\n{}", style(format!("=== {} · Cuenta 1: personal (host: {}) ===", pname, dh)).cyan());
+    setup_account(provider, "personal", &provider.key_path(None), dh, dh);
 
-    // Cuentas adicionales, en bucle (trabajo, clientes, GitHub Enterprise, etc.)
+    // Cuentas adicionales, en bucle (trabajo, clientes, Enterprise/self-managed, etc.)
     let mut n = 2;
     while Confirm::new()
-        .with_prompt("¿Configurar otra clave SSH para otra cuenta de GitHub?")
+        .with_prompt(format!("¿Configurar otra clave SSH para otra cuenta de {}?", pname))
         .default(false)
         .interact()
         .unwrap_or(false)
@@ -287,54 +329,63 @@ fn configure_ssh_key() -> bool {
             .unwrap_or_default();
         let safe = slugify(&label);
 
-        // ¿github.com o GitHub Enterprise (otra URL)?
-        let mut gh_host = "github.com".to_string();
-        let choice = Select::new()
-            .with_prompt("¿Esta cuenta es de github.com o de GitHub Enterprise con URL propia?")
-            .items(&[
-                "github.com (incluye cuentas gestionadas/EMU con login por SSO)",
-                "GitHub Enterprise Server o data residency (otra URL, e.g. github.miempresa.com)",
-            ])
-            .default(0)
-            .interact()
-            .unwrap_or(0);
+        // ¿Host público o con URL propia (GitHub Enterprise / GitLab self-managed)?
+        let mut host = dh.to_string();
+        let (q, items): (String, [String; 2]) = if provider == Provider::GitHub {
+            (
+                "¿Esta cuenta es de github.com o de GitHub Enterprise con URL propia?".to_string(),
+                [
+                    "github.com (incluye cuentas gestionadas/EMU con login por SSO)".to_string(),
+                    "GitHub Enterprise Server o data residency (otra URL, e.g. github.miempresa.com)".to_string(),
+                ],
+            )
+        } else {
+            (
+                "¿Esta cuenta es de gitlab.com o de un GitLab self-managed con URL propia?".to_string(),
+                [
+                    "gitlab.com".to_string(),
+                    "GitLab self-managed / Dedicated (otra URL, e.g. gitlab.miempresa.com)".to_string(),
+                ],
+            )
+        };
+        let choice = Select::new().with_prompt(q).items(&items).default(0).interact().unwrap_or(0);
         if choice == 1 {
             let ent: String = Input::new()
-                .with_prompt("Host de GitHub Enterprise (sin https://, e.g. github.miempresa.com)")
+                .with_prompt(format!("Host de {} (sin https://, e.g. {}.miempresa.com)", pname, provider.alias_prefix()))
                 .allow_empty(true)
                 .interact_text()
                 .unwrap_or_default();
             let ent = ent.trim().trim_start_matches("https://").trim_start_matches("http://");
             let ent = ent.split('/').next().unwrap_or("");
             if !ent.is_empty() {
-                gh_host = ent.to_string();
+                host = ent.to_string();
             }
         }
 
-        let alias = format!("github-{}", safe);
+        let alias = format!("{}-{}", provider.alias_prefix(), safe);
         println!(
             "\n{}",
-            style(format!("=== Cuenta {}: {} (host alias: {} -> {}) ===", n, label, alias, gh_host)).cyan()
+            style(format!("=== {} · Cuenta {}: {} (host alias: {} -> {}) ===", pname, n, label, alias, host)).cyan()
         );
         println!(
             "{}",
-            style(format!("Para clonar repos de esta cuenta usa: git clone git@{}:org/repo.git", alias)).cyan()
+            style(format!("Para clonar repos de esta cuenta usa: git clone git@{}:grupo/repo.git", alias)).cyan()
         );
-        setup_github_account(&label, &format!("{}/.ssh/id_ed25519_{}", home(), safe), &alias, &gh_host);
+        setup_account(provider, &label, &provider.key_path(Some(&safe)), &alias, &host);
         n += 1;
     }
 
     println!(
         "{}",
-        style(format!("Configuración de claves SSH completada ({} cuenta(s)).", n - 1)).green()
+        style(format!("Claves SSH de {} completadas ({} cuenta(s)).", pname, n - 1)).green()
     );
     true
 }
 
 // Generar una clave ed25519 pidiendo el correo de la cuenta
-fn generate_key(key_file: &str, label: &str) -> bool {
+fn generate_key(key_file: &str, label: &str, provider: Provider) -> bool {
     let email: String = Input::new()
-        .with_prompt(format!("Correo de GitHub para la cuenta '{}' (e.g., juan@example.com)", label))
+        .with_prompt(format!("Correo de {} para la cuenta '{}' (e.g., juan@example.com)", provider.name(), label))
         .allow_empty(true)
         .interact_text()
         .unwrap_or_default();
@@ -355,9 +406,9 @@ fn generate_key(key_file: &str, label: &str) -> bool {
     ok
 }
 
-// Generar/usar una clave SSH y vincularla a una cuenta de GitHub
-//   host_alias — alias del Host en ~/.ssh/config (e.g. "github.com" o "github-trabajo")
-fn setup_github_account(label: &str, key_file: &str, host_alias: &str, github_host: &str) {
+// Generar/usar una clave SSH y vincularla a una cuenta de GitHub o GitLab
+//   host_alias — alias del Host en ~/.ssh/config (e.g. "github.com" o "gitlab-trabajo")
+fn setup_account(provider: Provider, label: &str, key_file: &str, host_alias: &str, git_host: &str) {
     create_dir_all(format!("{}/.ssh", home())).unwrap();
 
     // Clave: reutilizar la existente o (re)generar
@@ -371,13 +422,13 @@ fn setup_github_account(label: &str, key_file: &str, host_alias: &str, github_ho
         {
             let _ = std::fs::remove_file(key_file);
             let _ = std::fs::remove_file(format!("{}.pub", key_file));
-            if !generate_key(key_file, label) {
+            if !generate_key(key_file, label, provider) {
                 return;
             }
         } else {
             println!("{}", style(format!("Usando la clave existente para '{}'.", label)).yellow());
         }
-    } else if !generate_key(key_file, label) {
+    } else if !generate_key(key_file, label, provider) {
         return;
     }
 
@@ -400,15 +451,18 @@ fn setup_github_account(label: &str, key_file: &str, host_alias: &str, github_ho
     } else {
         append_to_ssh_config(&format!(
             "\nHost {}\n    HostName {}\n    User git\n    IdentityFile {}\n    IdentitiesOnly yes\n",
-            host_alias, github_host, key_file
+            host_alias, git_host, key_file
         ));
         println!(
             "{}",
-            style(format!("Bloque Host '{}' (HostName {}) añadido a ~/.ssh/config.", host_alias, github_host)).green()
+            style(format!("Bloque Host '{}' (HostName {}) añadido a ~/.ssh/config.", host_alias, git_host)).green()
         );
     }
 
-    add_ssh_key_to_github(key_file, host_alias, label, github_host);
+    match provider {
+        Provider::GitHub => add_ssh_key_to_github(key_file, host_alias, label, git_host),
+        Provider::GitLab => add_ssh_key_to_gitlab(key_file, host_alias, label, git_host),
+    };
 }
 
 // Login de la cuenta activa de gh para un host ("" si no hay sesión)
@@ -499,7 +553,7 @@ fn add_ssh_key_to_github(key_file: &str, host_alias: &str, label: &str, github_h
 
     if !ensure_gh_account(label, github_host) || !ensure_gh_scope(github_host) {
         println!("{}", style(format!("No se añadió la clave de '{}'.", label)).yellow());
-        show_ssh_key_instructions(&public_key_path);
+        show_ssh_key_instructions(&public_key_path, Provider::GitHub, github_host);
         return false;
     }
 
@@ -522,7 +576,7 @@ fn add_ssh_key_to_github(key_file: &str, host_alias: &str, label: &str, github_h
         println!("{}", style("La clave ya estaba registrada en la cuenta. OK.").green());
     } else {
         println!("{}", style(format!("No se pudo añadir la clave: {}", msg.trim())).red());
-        show_ssh_key_instructions(&public_key_path);
+        show_ssh_key_instructions(&public_key_path, Provider::GitHub, github_host);
         return false;
     }
 
@@ -540,19 +594,147 @@ fn add_ssh_key_to_github(key_file: &str, host_alias: &str, label: &str, github_h
     true
 }
 
-fn show_ssh_key_instructions(public_key_path: &str) {
+fn show_ssh_key_instructions(public_key_path: &str, provider: Provider, host: &str) {
+    let url = if provider == Provider::GitLab {
+        format!("https://{}/-/user_settings/ssh_keys", host)
+    } else {
+        format!("https://{}/settings/keys", host)
+    };
     if let Ok(public_key) = std::fs::read_to_string(public_key_path) {
         println!("{}", style("Clave pública SSH:").cyan());
         println!("{}", public_key.trim());
         println!("{}", style("\nInstrucciones:").cyan());
         println!("1. Copia la clave pública arriba.");
-        println!("2. Ve a https://github.com/settings/keys");
-        println!("3. Haz clic en 'New SSH key' o 'Add SSH key'.");
+        println!("2. Ve a {}", url);
+        println!("3. Haz clic en 'New SSH key' o 'Add new key'.");
         println!("4. Pega la clave en el campo 'Key' y dale un título (e.g., 'MacBook').");
-        println!("5. Haz clic en 'Add SSH key'.");
+        println!("5. Confirma con 'Add SSH key'.");
     } else {
         println!("{}", style("No se encontró la clave pública SSH.").red());
     }
+}
+
+// Usuario de GitLab autenticado en un host ("" si no hay sesión)
+fn glab_active_login(host: &str) -> String {
+    let logged = Command::new("glab")
+        .args(["auth", "status", "--hostname", host])
+        .output()
+        .map(|o| o.status.success())
+        .unwrap_or(false);
+    if !logged {
+        return String::new();
+    }
+    Command::new("glab")
+        .args(["api", "user"])
+        .env("GITLAB_HOST", host)
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| {
+            let body = String::from_utf8_lossy(&o.stdout).to_string();
+            body.split("\"username\":\"").nth(1).and_then(|r| r.split('"').next()).unwrap_or("").to_string()
+        })
+        .unwrap_or_default()
+}
+
+// glab guarda una sola sesión por host: para otra cuenta hay que volver a iniciar sesión.
+// Pide confirmación final (por defecto NO).
+fn ensure_glab_account(label: &str, host: &str) -> bool {
+    let active = glab_active_login(host);
+    println!(
+        "{}",
+        style(format!("--- Cuenta de GitLab para la clave de '{}' (host: {}) ---", label, host)).cyan()
+    );
+    let relogin = if active.is_empty() {
+        println!("{}", style("No hay ninguna cuenta activa en GitLab CLI. Hay que iniciar sesión.").yellow());
+        true
+    } else {
+        let first = format!("Usar la cuenta activa ({})", active);
+        Select::new()
+            .with_prompt("¿A qué cuenta de GitLab quieres AÑADIR esta clave?")
+            .items(&[first.as_str(), "Iniciar sesión con otra cuenta (glab auth login)"])
+            .default(0)
+            .interact()
+            .unwrap_or(0)
+            == 1
+    };
+    if relogin {
+        println!("{}", style("Inicia sesión (el token necesita el scope 'api')...").cyan());
+        let ok = Command::new("glab")
+            .args(["auth", "login", "--hostname", host])
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false);
+        if !ok {
+            println!("{}", style("No se pudo iniciar sesión en GitLab CLI.").red());
+            return false;
+        }
+    }
+
+    let active = glab_active_login(host);
+    let shown = if active.is_empty() { "desconocida" } else { active.as_str() };
+    Confirm::new()
+        .with_prompt(format!(
+            "La clave de '{}' se añadirá a la cuenta {} (host: {}). ¿Es la cuenta correcta?",
+            label, shown, host
+        ))
+        .default(false)
+        .interact()
+        .unwrap_or(false)
+}
+
+// Añadir una clave SSH a la cuenta de GitLab elegida y probar la conexión por su alias
+fn add_ssh_key_to_gitlab(key_file: &str, host_alias: &str, label: &str, gitlab_host: &str) -> bool {
+    let public_key_path = format!("{}.pub", key_file);
+    if !Path::new(&public_key_path).exists() {
+        println!("{}", style(format!("No se encontró la clave pública SSH: {}", public_key_path)).red());
+        return false;
+    }
+
+    let has_glab = Command::new("which").arg("glab").output().map(|o| o.status.success()).unwrap_or(false);
+    if !has_glab || !ensure_glab_account(label, gitlab_host) {
+        println!("{}", style(format!("No se añadió la clave de '{}'.", label)).yellow());
+        show_ssh_key_instructions(&public_key_path, Provider::GitLab, gitlab_host);
+        return false;
+    }
+
+    let hostname = Command::new("hostname")
+        .arg("-s")
+        .output()
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+        .unwrap_or_else(|_| "MacBook".to_string());
+    let title = format!("{}_{}_{}", hostname, host_alias, chrono::Local::now().format("%Y%m%d"));
+    println!("{}", style(format!("Añadiendo clave SSH con título '{}'...", title)).yellow());
+    let out = Command::new("glab")
+        .args(["ssh-key", "add", &public_key_path, "--title", &title])
+        .env("GITLAB_HOST", gitlab_host)
+        .output()
+        .expect("Error ejecutando glab");
+    let msg = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    let lower = msg.to_lowercase();
+    if out.status.success() {
+        println!("{}", style("Clave SSH añadida a GitLab.").green());
+    } else if lower.contains("already") || lower.contains("taken") {
+        println!("{}", style("La clave ya estaba registrada en la cuenta. OK.").green());
+    } else {
+        println!("{}", style(format!("No se pudo añadir la clave: {}", msg.trim())).red());
+        show_ssh_key_instructions(&public_key_path, Provider::GitLab, gitlab_host);
+        return false;
+    }
+
+    println!("{}", style(format!("Probando conexión SSH (git@{})...", host_alias)).yellow());
+    let output = Command::new("ssh")
+        .args(["-T", "-o", "StrictHostKeyChecking=accept-new", &format!("git@{}", host_alias)])
+        .output()
+        .expect("Error probando SSH");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    if stderr.contains("Welcome to GitLab") || stdout.contains("Welcome to GitLab") {
+        println!("{}", style(format!("Conexión verificada para {}.", host_alias)).green());
+    } else {
+        println!("{}", style("No se pudo verificar la conexión todavía. Revisa la clave en GitLab.").yellow());
+    }
+    true
 }
 
 fn is_app_installed(package_name: &str, cask: bool) -> bool {
@@ -883,12 +1065,12 @@ fn clean_ssh_config() {
         // Elimina bloques "Host github.com" y cualquier "Host github-*" (5 líneas cada uno)
         run_command(
             &format!(
-                "sed -i '' -e '/^Host github\\.com$/{{N;N;N;N;d;}}' -e '/^Host github-/{{N;N;N;N;d;}}' {}",
+                "sed -i '' -e '/^Host github\\.com$/{{N;N;N;N;d;}}' -e '/^Host github-/{{N;N;N;N;d;}}' -e '/^Host gitlab\\.com$/{{N;N;N;N;d;}}' -e '/^Host gitlab-/{{N;N;N;N;d;}}' {}",
                 ssh_config
             ),
-            "Eliminando entradas de GitHub en ~/.ssh/config",
+            "Eliminando entradas de GitHub/GitLab en ~/.ssh/config",
         );
-        println!("{}", style("Entradas de GitHub eliminadas de ~/.ssh/config.").green());
+        println!("{}", style("Entradas de GitHub/GitLab eliminadas de ~/.ssh/config.").green());
     }
 }
 
@@ -914,7 +1096,7 @@ fn uninstall() {
     }
 
     if Confirm::new()
-        .with_prompt("¿Eliminar claves SSH de GitHub (~/.ssh/id_ed25519*)?")
+        .with_prompt("¿Eliminar claves SSH de GitHub/GitLab (~/.ssh/id_ed25519*)?")
         .default(false)
         .interact()
         .unwrap_or(false)

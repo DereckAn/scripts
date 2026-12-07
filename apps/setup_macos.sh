@@ -239,11 +239,11 @@ configure_git_global() {
 }
 
 # Generar una clave ed25519 pidiendo el correo de la cuenta
-# Uso: _generate_key <key_file> <account_label>
+# Uso: _generate_key <key_file> <account_label> [proveedor]
 _generate_key() {
-    local key_file="$1" label="$2"
+    local key_file="$1" label="$2" provider_name="${3:-GitHub}"
     local ssh_email
-    echo -n "Correo de GitHub para la cuenta '$label' (e.g., juan@example.com): "
+    echo -n "Correo de $provider_name para la cuenta '$label' (e.g., juan@example.com): "
     read -r ssh_email
     if [ -z "$ssh_email" ]; then
         echo "${YELLOW}No se proporcionó correo. Saltando cuenta '$label'.${NC}"
@@ -258,16 +258,18 @@ _generate_key() {
     return 1
 }
 
-# Generar/usar una clave SSH y vincularla a una cuenta de GitHub
-# Uso: setup_github_account <label> <key_file> <host_alias>
+# Generar/usar una clave SSH y vincularla a una cuenta de GitHub o GitLab
+# Uso: setup_ssh_account <label> <key_file> <host_alias> [host] [github|gitlab]
 #   label      — etiqueta legible (e.g. "personal", "trabajo")
 #   key_file   — ruta de la clave (e.g. ~/.ssh/id_ed25519_trabajo)
 #   host_alias — alias del Host en ~/.ssh/config (e.g. "github.com" o "github-trabajo")
-setup_github_account() {
+setup_ssh_account() {
     local account_label="$1"
     local key_file="$2"
     local host_alias="$3"
     local github_host="${4:-github.com}"
+    local provider="${5:-github}"
+    local provider_name="GitHub"; [ "$provider" = "gitlab" ] && provider_name="GitLab"
     local ssh_config_path="$HOME/.ssh/config"
 
     # Clave: reutilizar la existente o (re)generar
@@ -277,12 +279,12 @@ setup_github_account() {
         read -r overwrite
         if [[ "$overwrite" == "y" || "$overwrite" == "Y" ]]; then
             rm -f "$key_file" "$key_file.pub"
-            _generate_key "$key_file" "$account_label" || return
+            _generate_key "$key_file" "$account_label" "$provider_name" || return
         else
             echo "${YELLOW}Usando la clave existente para '$account_label'.${NC}"
         fi
     else
-        _generate_key "$key_file" "$account_label" || return
+        _generate_key "$key_file" "$account_label" "$provider_name" || return
     fi
 
     # Añadir al agente, persistiendo en el llavero de macOS
@@ -304,7 +306,7 @@ setup_github_account() {
         echo "${GREEN}El host '$host_alias' ya existe en ~/.ssh/config.${NC}"
     fi
 
-    add_ssh_key_to_github "$key_file" "$host_alias" "$account_label" "$github_host"
+    "add_ssh_key_to_${provider}" "$key_file" "$host_alias" "$account_label" "$github_host"
 }
 
 # Opciones globales de SSH en macOS (persistir claves en el llavero), una vez
@@ -326,14 +328,7 @@ slugify() {
 }
 
 # Configurar una o varias claves SSH para GitHub (tantas cuentas como quieras)
-configure_ssh_key() {
-    echo "${YELLOW}¿Configurar clave(s) SSH para GitHub? [Y/n]: ${NC}"
-    read -r configure_ssh
-    if [[ "$configure_ssh" == "n" || "$configure_ssh" == "N" ]]; then
-        echo "${YELLOW}Saltando configuración de clave SSH.${NC}"
-        return
-    fi
-
+configure_github_keys() {
     # Instalar GitHub CLI una sola vez
     if ! command -v gh >/dev/null 2>&1; then
         echo "${YELLOW}GitHub CLI no encontrado. Instalando...${NC}"
@@ -344,8 +339,8 @@ configure_ssh_key() {
 
     # Cuenta 1: personal (host por defecto github.com -> clonas como git@github.com:...)
     echo
-    echo "${CYAN}=== Cuenta 1: personal (host: github.com) ===${NC}"
-    setup_github_account "personal" "$HOME/.ssh/id_ed25519" "github.com" "github.com"
+    echo "${CYAN}=== GitHub · Cuenta 1: personal (host: github.com) ===${NC}"
+    setup_ssh_account "personal" "$HOME/.ssh/id_ed25519" "github.com" "github.com"
 
     # Cuentas adicionales, en bucle (trabajo, clientes, GitHub Enterprise, etc.)
     local n=2
@@ -378,14 +373,14 @@ configure_ssh_key() {
         fi
 
         echo
-        echo "${CYAN}=== Cuenta $n: $label (host alias: github-$safe -> $gh_host) ===${NC}"
+        echo "${CYAN}=== GitHub · Cuenta $n: $label (host alias: github-$safe -> $gh_host) ===${NC}"
         echo "${CYAN}Para clonar repos de esta cuenta usa: git clone git@github-$safe:org/repo.git${NC}"
-        setup_github_account "$label" "$HOME/.ssh/id_ed25519_$safe" "github-$safe" "$gh_host"
+        setup_ssh_account "$label" "$HOME/.ssh/id_ed25519_$safe" "github-$safe" "$gh_host"
         n=$((n + 1))
     done
 
     echo
-    echo "${GREEN}Configuración de claves SSH completada ($((n - 1)) cuenta(s)).${NC}"
+    echo "${GREEN}Claves SSH de GitHub completadas ($((n - 1)) cuenta(s)).${NC}"
 }
 
 # Asegurar que gh esté autenticado con la cuenta correcta para esta clave.
@@ -498,21 +493,194 @@ add_ssh_key_to_github() {
 }
 
 # Mostrar instrucciones para añadir clave SSH manualmente
+# Uso: show_ssh_key_instructions <pub_key> [github|gitlab] [host]
 show_ssh_key_instructions() {
     local public_key_path="${1:-$HOME/.ssh/id_ed25519.pub}"
+    local provider="${2:-github}" host="${3:-}" url
+    if [ "$provider" = "gitlab" ]; then
+        url="https://${host:-gitlab.com}/-/user_settings/ssh_keys"
+    else
+        url="https://${host:-github.com}/settings/keys"
+    fi
     if [ -f "$public_key_path" ]; then
         echo "${CYAN}Clave pública SSH:${NC}"
         cat "$public_key_path"
         echo
         echo "${CYAN}Instrucciones:${NC}"
         echo "1. Copia la clave pública arriba."
-        echo "2. Ve a https://github.com/settings/keys"
-        echo "3. Haz clic en 'New SSH key' o 'Add SSH key'."
+        echo "2. Ve a $url"
+        echo "3. Haz clic en 'New SSH key' o 'Add new key'."
         echo "4. Pega la clave en el campo 'Key' y dale un título (e.g., 'MacBook')."
-        echo "5. Haz clic en 'Add SSH key'."
+        echo "5. Confirma con 'Add SSH key'."
     else
         echo "${RED}No se encontró la clave pública SSH.${NC}"
     fi
+}
+
+# ---------------------------------------------------------------------------
+# GitLab (glab) — misma idea que GitHub, pero con glab en lugar de gh
+# ---------------------------------------------------------------------------
+
+# Extrae el usuario de GitLab autenticado en <host> (vacío si no hay sesión)
+# Uso: _glab_user [gitlab_host]
+_glab_user() {
+    local host="${1:-gitlab.com}"
+    glab auth status --hostname "$host" >/dev/null 2>&1 || return 0
+    GITLAB_HOST="$host" glab api user 2>/dev/null | sed -n 's/.*"username":"\([^"]*\)".*/\1/p'
+}
+
+# Asegurar que glab esté autenticado con la cuenta correcta para esta clave.
+# glab guarda una sola sesión por host: para usar otra cuenta hay que volver
+# a iniciar sesión. Pide confirmación final (por defecto NO).
+# Uso: _ensure_glab_account <label> [gitlab_host]
+_ensure_glab_account() {
+    local label="$1" host="${2:-gitlab.com}" active choice confirm
+    active=$(_glab_user "$host")
+
+    echo "${CYAN}--- Cuenta de GitLab para la clave de '${label}' (host: ${host}) ---${NC}"
+    if [ -n "$active" ]; then
+        echo "${CYAN}Cuenta activa ahora mismo: ${GREEN}${active}${NC}"
+        echo "${YELLOW}¿A qué cuenta de GitLab quieres AÑADIR esta clave?${NC}"
+        echo "  ${CYAN}[1]${NC} Usar la cuenta activa (${active})"
+        echo "  ${CYAN}[2]${NC} Iniciar sesión con otra cuenta (glab auth login)"
+        printf "${YELLOW}Elige [1/2] (por defecto 1): ${NC}"
+        read -r choice
+    else
+        echo "${YELLOW}No hay ninguna cuenta activa en GitLab CLI. Hay que iniciar sesión.${NC}"
+        choice=2
+    fi
+
+    if [ "$choice" = "2" ]; then
+        echo "${CYAN}Inicia sesión (el token necesita el scope 'api')...${NC}"
+        glab auth login --hostname "$host" || return 1
+        active=$(_glab_user "$host")
+    fi
+
+    echo "${YELLOW}La clave de '${label}' se añadirá a la cuenta: ${GREEN}${active:-desconocida}${NC} (host: ${host})"
+    printf "${YELLOW}¿Es la cuenta correcta? [y/N]: ${NC}"
+    read -r confirm
+    if [[ "$confirm" != "y" && "$confirm" != "Y" ]]; then
+        echo "${YELLOW}Cancelado: no se añadió la clave de '${label}'.${NC}"
+        return 1
+    fi
+    return 0
+}
+
+# Añadir una clave SSH a la cuenta de GitLab activa del host indicado
+# Uso: add_ssh_key_to_gitlab <key_file> <host_alias> <label> [gitlab_host]
+add_ssh_key_to_gitlab() {
+    local key_file="${1:-$HOME/.ssh/id_ed25519_gl_personal}"
+    local host_alias="${2:-gitlab.com}"
+    local label="${3:-personal}"
+    local gitlab_host="${4:-gitlab.com}"
+    local public_key_path="${key_file}.pub"
+
+    if [ ! -f "$public_key_path" ]; then
+        echo "${RED}No se encontró la clave pública SSH: $public_key_path${NC}"
+        return
+    fi
+
+    if ! command -v glab >/dev/null 2>&1; then
+        echo "${RED}GitLab CLI (glab) no encontrado.${NC}"
+        show_ssh_key_instructions "$public_key_path" "gitlab" "$gitlab_host"
+        return
+    fi
+
+    _ensure_glab_account "$label" "$gitlab_host" || { show_ssh_key_instructions "$public_key_path" "gitlab" "$gitlab_host"; return; }
+
+    local key_title="$(hostname -s)_${host_alias}_$(date +%Y%m%d)"
+    echo "${YELLOW}Añadiendo clave SSH con título '$key_title' (host: $gitlab_host)...${NC}"
+    local out rc
+    out=$(GITLAB_HOST="$gitlab_host" glab ssh-key add "$public_key_path" --title "$key_title" 2>&1)
+    rc=$?
+    if [ $rc -eq 0 ]; then
+        echo "${GREEN}Clave SSH añadida a GitLab.${NC}"
+    elif echo "$out" | grep -qiE "already|taken"; then
+        echo "${GREEN}La clave ya estaba registrada en la cuenta. OK.${NC}"
+    else
+        echo "${RED}No se pudo añadir la clave: $out${NC}"
+        show_ssh_key_instructions "$public_key_path" "gitlab" "$gitlab_host"
+        return
+    fi
+
+    echo "${YELLOW}Probando conexión SSH (git@${host_alias})...${NC}"
+    if ssh -T "git@${host_alias}" -o StrictHostKeyChecking=accept-new 2>&1 | grep -q "Welcome to GitLab"; then
+        echo "${GREEN}Conexión SSH verificada para $host_alias.${NC}"
+    else
+        echo "${YELLOW}No se pudo verificar la conexión todavía. Revisa la clave en GitLab.${NC}"
+    fi
+}
+
+# Configurar una o varias claves SSH para GitLab (tantas cuentas como quieras)
+configure_gitlab_keys() {
+    # Instalar GitLab CLI una sola vez
+    if ! command -v glab >/dev/null 2>&1; then
+        echo "${YELLOW}GitLab CLI no encontrado. Instalando...${NC}"
+        run_command "brew install glab" "Instalando GitLab CLI"
+    fi
+
+    ensure_ssh_defaults
+
+    # Cuenta 1: personal (host por defecto gitlab.com -> git@gitlab.com:...)
+    echo
+    echo "${CYAN}=== GitLab · Cuenta 1: personal (host: gitlab.com) ===${NC}"
+    setup_ssh_account "personal" "$HOME/.ssh/id_ed25519_gl_personal" "gitlab.com" "gitlab.com" "gitlab"
+
+    # Cuentas adicionales (trabajo, clientes, GitLab self-managed, etc.)
+    local n=2
+    while true; do
+        echo
+        echo "${CYAN}¿Configurar otra clave SSH para otra cuenta de GitLab? [y/N]: ${NC}"
+        read -r more
+        [[ "$more" == "y" || "$more" == "Y" ]] || break
+
+        local default_label="cuenta$n"
+        [ "$n" -eq 2 ] && default_label="trabajo"
+        echo -n "Etiqueta para esta cuenta (e.g., trabajo, cliente1) [$default_label]: "
+        read -r label
+        [ -z "$label" ] && label="$default_label"
+        local safe
+        safe=$(slugify "$label")
+
+        local gl_host="gitlab.com" host_choice ent
+        echo "${YELLOW}¿Esta cuenta es de gitlab.com o de un GitLab self-managed con URL propia?${NC}"
+        echo "  ${CYAN}[1]${NC} gitlab.com"
+        echo "  ${CYAN}[2]${NC} GitLab self-managed / Dedicated (otra URL, e.g. gitlab.miempresa.com)"
+        printf "${YELLOW}Elige [1/2]: ${NC}"
+        read -r host_choice
+        if [ "$host_choice" = "2" ]; then
+            printf "${YELLOW}Host de GitLab (sin https://, e.g. gitlab.miempresa.com): ${NC}"
+            read -r ent
+            ent=$(echo "$ent" | sed -E 's#^https?://##; s#/.*$##')
+            [ -n "$ent" ] && gl_host="$ent"
+        fi
+
+        echo
+        echo "${CYAN}=== GitLab · Cuenta $n: $label (host alias: gitlab-$safe -> $gl_host) ===${NC}"
+        echo "${CYAN}Para clonar repos de esta cuenta usa: git clone git@gitlab-$safe:grupo/repo.git${NC}"
+        setup_ssh_account "$label" "$HOME/.ssh/id_ed25519_gl_$safe" "gitlab-$safe" "$gl_host" "gitlab"
+        n=$((n + 1))
+    done
+
+    echo
+    echo "${GREEN}Claves SSH de GitLab completadas ($((n - 1)) cuenta(s)).${NC}"
+}
+
+# Elegir proveedor(es) y configurar sus claves SSH
+configure_ssh_key() {
+    echo "${YELLOW}¿Para qué proveedor quieres configurar claves SSH?${NC}"
+    echo "  ${CYAN}[1]${NC} GitHub"
+    echo "  ${CYAN}[2]${NC} GitLab"
+    echo "  ${CYAN}[3]${NC} Ambos"
+    echo "  ${CYAN}[4]${NC} Ninguno (saltar)"
+    printf "${YELLOW}Elige [1/2/3/4] (por defecto 1): ${NC}"
+    read -r provider_choice
+    case "$provider_choice" in
+        2) configure_gitlab_keys ;;
+        3) configure_github_keys; configure_gitlab_keys ;;
+        4|n|N) echo "${YELLOW}Saltando configuración de clave SSH.${NC}" ;;
+        *) configure_github_keys ;;
+    esac
 }
 
 # Cache brew list results to avoid calling brew list once per app
@@ -1023,7 +1191,7 @@ clean_zshrc() {
     echo "${GREEN}.zshrc limpiado (bloque gestionado y líneas heredadas).${NC}"
 }
 
-# Eliminar las entradas de GitHub en ~/.ssh/config
+# Eliminar las entradas de GitHub y GitLab en ~/.ssh/config
 clean_ssh_config() {
     local ssh_config="$HOME/.ssh/config"
     [ ! -f "$ssh_config" ] && return
@@ -1031,7 +1199,9 @@ clean_ssh_config() {
     # Host / HostName / User / IdentityFile / IdentitiesOnly).
     sed -i '' '/^Host github\.com$/{N;N;N;N;d;}' "$ssh_config"
     sed -i '' '/^Host github-/{N;N;N;N;d;}' "$ssh_config"
-    echo "${GREEN}Entradas de GitHub eliminadas de ~/.ssh/config.${NC}"
+    sed -i '' '/^Host gitlab\.com$/{N;N;N;N;d;}' "$ssh_config"
+    sed -i '' '/^Host gitlab-/{N;N;N;N;d;}' "$ssh_config"
+    echo "${GREEN}Entradas de GitHub/GitLab eliminadas de ~/.ssh/config.${NC}"
 }
 
 # Desinstalar configuración

@@ -24,6 +24,7 @@ trap 'rm -rf "$SANDBOX"' EXIT
 export HOME="$SANDBOX"
 mkdir -p "$SANDBOX/bin"
 export GH_LOG="$SANDBOX/gh_calls.log"; : > "$GH_LOG"
+export GLAB_LOG="$SANDBOX/glab_calls.log"; : > "$GLAB_LOG"
 
 # --- mocks -----------------------------------------------------------------
 cat > "$SANDBOX/bin/gh" <<'EOF'
@@ -35,6 +36,16 @@ case "$1 $2" in
   "auth switch") exit 0 ;;
   "auth refresh") exit 0 ;;
   "ssh-key add") echo "ssh-key add $*" >> "$GH_LOG"; echo "✓ Public key added"; exit 0 ;;
+  *) exit 0 ;;
+esac
+EOF
+cat > "$SANDBOX/bin/glab" <<'EOF'
+#!/usr/bin/env bash
+case "$1 $2" in
+  "auth status") exit 0 ;;
+  "api user")    echo '{"id":1,"username":"gluser"}'; exit 0 ;;
+  "auth login")  exit 0 ;;
+  "ssh-key add") echo "ssh-key add host=$GITLAB_HOST $*" >> "$GLAB_LOG"; exit 0 ;;
   *) exit 0 ;;
 esac
 EOF
@@ -62,7 +73,7 @@ printf "%sHOME=%s%s\n\n" "$CYAN" "$SANDBOX" "$NC"
 # --- ejecutar el bucle con 3 cuentas: personal, trabajo, "Client X" --------
 # trabajo se configura como GitHub Enterprise (host github.empresa.com)
 configure_ssh_key >/dev/null 2>&1 <<'INPUT'
-Y
+1
 me@example.com
 1
 y
@@ -107,7 +118,7 @@ grep -A1 '^Host github-client-x$'  "$CFG" | grep -q 'HostName github.com';      
 [ "$(wc -l < "$GH_LOG" | tr -d ' ')" = "3" ];  ok $? "gh ssh-key add llamado 3 veces (una por cuenta)"
 
 # --- idempotencia: re-configurar la cuenta personal no duplica el Host -----
-setup_github_account "personal" "$HOME/.ssh/id_ed25519" "github.com" >/dev/null 2>&1 <<'INPUT'
+setup_ssh_account "personal" "$HOME/.ssh/id_ed25519" "github.com" >/dev/null 2>&1 <<'INPUT'
 n
 1
 y
@@ -120,6 +131,60 @@ clean_ssh_config >/dev/null 2>&1
 [ "$(grep -c '^Host github' "$CFG")" = "0" ]; ok $? "Uninstall: sin bloques Host github*"
 grep -q '^Host \*$'        "$CFG"; ok $? "Uninstall: conserva 'Host *'"
 grep -q '^Host miservidor$' "$CFG"; ok $? "Uninstall: conserva el Host propio del usuario"
+
+# --- GitLab: proveedor 2 (personal + self-managed) --------------------------
+GH_BEFORE=$(wc -l < "$GH_LOG" | tr -d ' ')
+configure_ssh_key >/dev/null 2>&1 <<'INPUT'
+2
+gl@example.com
+1
+y
+y
+trabajo
+2
+https://gitlab.empresa.com/
+glwork@example.com
+1
+y
+n
+INPUT
+[ "$(grep -cE '^Host gitlab\.com$'     "$CFG")" = "1" ]; ok $? "Host gitlab.com presente"
+[ "$(grep -cE '^Host gitlab-trabajo$'   "$CFG")" = "1" ]; ok $? "Host gitlab-trabajo presente"
+grep -A1 '^Host gitlab-trabajo$' "$CFG" | grep -q 'HostName gitlab.empresa.com'; ok $? "gitlab-trabajo (self-managed) -> HostName gitlab.empresa.com"
+grep -q "IdentityFile $HOME/.ssh/id_ed25519_gl_personal$" "$CFG"; ok $? "IdentityFile GitLab personal correcto"
+grep -q "IdentityFile $HOME/.ssh/id_ed25519_gl_trabajo$"  "$CFG"; ok $? "IdentityFile GitLab trabajo correcto"
+[ "$(wc -l < "$GLAB_LOG" | tr -d ' ')" = "2" ]; ok $? "glab ssh-key add llamado 2 veces"
+grep -q 'host=gitlab.empresa.com' "$GLAB_LOG"; ok $? "glab usa el host self-managed"
+[ "$(wc -l < "$GH_LOG" | tr -d ' ')" = "$GH_BEFORE" ]; ok $? "GitLab no llama a gh"
+
+# --- Ambos proveedores (sandbox limpio) --------------------------------------
+rm -rf "$SANDBOX/.ssh"; : > "$GH_LOG"; : > "$GLAB_LOG"
+configure_ssh_key >/dev/null 2>&1 <<'INPUT'
+3
+a@example.com
+1
+y
+n
+b@example.com
+1
+y
+n
+INPUT
+[ "$(wc -l < "$GH_LOG" | tr -d ' ')" = "1" ] && [ "$(wc -l < "$GLAB_LOG" | tr -d ' ')" = "1" ]; ok $? "Ambos: una clave en GitHub y una en GitLab"
+grep -qE '^Host github\.com$' "$CFG" && grep -qE '^Host gitlab\.com$' "$CFG"; ok $? "Ambos: bloques Host de GitHub y GitLab"
+
+# --- Ninguno -------------------------------------------------------------------
+rm -rf "$SANDBOX/.ssh"
+configure_ssh_key >/dev/null 2>&1 <<'INPUT'
+4
+INPUT
+[ ! -f "$CFG" ]; ok $? "Ninguno: no se toca ~/.ssh/config"
+
+# --- Uninstall limpia GitLab --------------------------------------------------
+mkdir -p "$SANDBOX/.ssh"
+printf '\nHost gitlab.com\n    HostName gitlab.com\n    User git\n    IdentityFile x\n    IdentitiesOnly yes\n\nHost gitlab-w\n    HostName g.w\n    User git\n    IdentityFile y\n    IdentitiesOnly yes\n\nHost otro\n    HostName 1.1.1.1\n' > "$CFG"
+clean_ssh_config >/dev/null 2>&1
+[ "$(grep -c '^Host gitlab' "$CFG")" = "0" ] && grep -q '^Host otro$' "$CFG"; ok $? "Uninstall: elimina bloques gitlab* y conserva el resto"
 
 printf "\n%s--- Resultado ---%s\n" "$CYAN" "$NC"
 printf "%sPasaron: %s%s\n" "$GREEN" "$passed" "$NC"
