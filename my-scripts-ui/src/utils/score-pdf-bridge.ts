@@ -1,4 +1,4 @@
-/** Browser entry point for audio-to-score; shares this app's SVG-to-PDF converter.
+/** Browser entry point for Piano-to-score (github.com/DereckAn/Piano-to-score); shares this app's SVG-to-PDF converter.
  * Build from my-scripts-ui:
  * bun run build:score-pdf
  */
