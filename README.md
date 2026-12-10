@@ -98,6 +98,12 @@ git config core.hooksPath .githooks
 
 ---
 
+## Moved projects
+
+- **Piano to Score** (formerly `python/audio-to-score`) now lives in [DereckAn/Piano-to-score](https://github.com/DereckAn/Piano-to-score). Its SVG-to-PDF bridge is still built here with `bun run build:score-pdf` in `my-scripts-ui`, which writes `my-scripts-ui/build/score-pdf-bridge.js`.
+
+---
+
 ## Help and inspiration
 
 - [macOS Setup Script](https://github.com/sapoepsilon/scripts.git)
